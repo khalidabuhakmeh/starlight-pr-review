@@ -3,7 +3,7 @@ import { checkGh } from "../src/server/github/preflight.js";
 
 describe("checkGh", () => {
   it("passes when gh runs and is logged in to the host", async () => {
-    const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const run = vi.fn(async (_cmd: string, _args: string[]) => ({ code: 0, stdout: "", stderr: "" }));
     expect(await checkGh("ghe.example.com", run as any)).toEqual({ ok: true });
     expect(run.mock.calls[1]![1]).toEqual(["auth", "status", "--hostname", "ghe.example.com"]);
   });
