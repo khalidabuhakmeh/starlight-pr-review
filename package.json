@@ -54,6 +54,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
+    "sample": "node scripts/sample.mjs",
     "check:neutral": "node scripts/check-neutral.mjs",
     "test:build-guard": "node scripts/check-no-pr-review.mjs dist",
     "test:layout": "node scripts/layout-equivalence.mjs",

@@ -26,6 +26,16 @@ A `starlight-pr-review` CLI is coming. The `bin` entry is currently a placeholde
 
 [`examples/starlight`](./examples/starlight) is a plain Starlight sample site.
 
+## Try it locally
+
+```sh
+npm run sample -- <pr> --repo owner/name
+```
+
+Works for any repo with a Starlight site and open PRs you can read. It clones the repo into `.sandbox/`, checks out the PR, runs the site with this repo's plugin and prints the URL (default port 4401; `--port <n>` to change it). It is **always a dry run**: nothing is written to GitHub. PRs from forks or non-collaborators need `--allow-untrusted-code`, because reviewing runs the PR's code.
+
+To skip `--repo`, set `SAMPLE_REPO` or put `{ "repo": "owner/name" }` in the gitignored `.sample.local.json`.
+
 ## License
 
 MIT. See [LICENSE](./LICENSE).

@@ -8,3 +8,7 @@ dist/
 
 # Local agent planning and handoff files
 .weave/
+
+# Local sample checkout and settings
+.sandbox/
+.sample.local.json
