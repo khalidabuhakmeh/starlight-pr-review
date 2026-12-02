@@ -313,7 +313,8 @@ describe("detect", () => {
     const run = (async (cmd: string, args: string[]) => {
       calls.push([cmd, ...args]);
       if (cmd === "gh") return { code: 1, stdout: "", stderr: "" };
-      if (args[0] === "rev-parse") return { code: 0, stdout: "feature\n", stderr: "" };
+      if (args[0] === "symbolic-ref") return { code: 0, stdout: "feature\n", stderr: "" };
+      if (args[0] === "rev-parse") return { code: 1, stdout: "", stderr: "" };
       return { code: 0, stdout: "git@github.com:me/r.git", stderr: "" };
     }) as any;
     const pull = { number: 4, head: { sha: "h", ref: "feature" }, base: { ref: "main" }, html_url: "u", labels: [{ name: "preview" }] };

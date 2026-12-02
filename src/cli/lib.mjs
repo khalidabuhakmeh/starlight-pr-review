@@ -42,10 +42,12 @@ export function parseArgs(argv) {
     else positional.push(a);
   }
   if (out.help) return out;
-  if (positional.length !== 1) return { error: `Expected exactly one PR number, got ${positional.length}` };
-  if (!/^\d+$/.test(positional[0])) return { error: `Invalid PR number: ${JSON.stringify(positional[0])}` };
-  out.pr = positional[0];
-  return out;
+  if (positional.length > 1) return { error: `Expected at most one PR number, got ${positional.length}` };
+  if (positional.length === 1) {
+    if (!/^\d+$/.test(positional[0])) return { error: `Invalid PR number: ${JSON.stringify(positional[0])}` };
+    out.pr = positional[0];
+  } else if (out.clean) return { error: "--clean needs a PR number" };
+  return out; // pr === null: the launcher detects the PR of the current branch or HEAD commit
 }
 
 /** Returns {owner, repo} or null. Handles SSH, ssh://, HTTPS, and plain owner/repo. */

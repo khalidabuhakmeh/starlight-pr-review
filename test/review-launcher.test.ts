@@ -18,8 +18,14 @@ describe("parseArgs", () => {
   it.each(["abc", "", "1;rm", "-1", "1 2"])("rejects %j", (bad) => {
     expect(parse([bad]).error).toBeTruthy();
   });
-  it("rejects missing, extra, unknown, bad port and removed overlay flag", () => {
-    expect(parse([]).error).toBeTruthy();
+  it("the PR number is optional: none means detect from the checkout", () => {
+    expect(parse([])).toMatchObject({ pr: null });
+    expect(parse([]).error).toBeUndefined();
+    expect(parse(["--dry-run", "--port", "4415", "--repo", "a/b", "--site", "docs"])).toMatchObject({ pr: null, dryRun: true, port: 4415 });
+    expect(parse(["--clean"]).error).toMatch(/needs a PR number/);
+    expect(parse(["1", "2"]).error).toMatch(/at most one/);
+  });
+  it("rejects extra, unknown, bad port and removed overlay flag", () => {
     expect(parse(["1", "2"]).error).toBeTruthy();
     expect(parse(["1", "--nope"]).error).toBeTruthy();
     expect(parse(["1", "--overlay-from=head"]).error).toMatch(/Unknown flag/);

@@ -9,6 +9,7 @@ import { registerApi, type ApiDeps } from "../src/server/api.js";
 import type { RouteCtx, RouteHandler } from "../src/server/channel.js";
 import { HttpError } from "../src/server/errors.js";
 import { GitHubError, withMarker } from "../src/server/github/client.js";
+import { PrNotFoundError } from "../src/shared/pr-detect.mjs";
 import { DriftGuard } from "../src/server/pr/drift.js";
 import { HunkIndex } from "../src/server/pr/hunks.js";
 import { StateStore } from "../src/server/state.js";
@@ -56,6 +57,58 @@ class Fake {
       throw e;
     }
   }
+}
+
+describe("no PR / redetect / checkout routes", () => {
+  const mkRoot = () => realpathSync(mkdtempSync(join(tmpdir(), "prr-api-")));
+  it("no PR: 422 with structured details, remembered briefly, cleared by POST /redetect (which runs detection again)", async () => {
+    const f = new Fake();
+    const nf = new PrNotFoundError("No open PR found for branch x", { branch: "x", sha: "a".repeat(40), tried: ["t1"], slug: "o/r" });
+    const loadDeps = vi.fn().mockRejectedValueOnce(nf).mockRejectedValueOnce(nf).mockResolvedValue({ ...(await fullDeps()), drift: { stop: vi.fn(), cached: async () => ({ ok: true, localHead: "a", prHead: "a", checkedAt: null }) } } as any);
+    registerApi(f as any, { root: mkRoot(), contentPrefix: "src/content/docs/", loadDeps });
+    const a = await f.call("GET /state");
+    expect(a.status).toBe(422);
+    expect(a.body.details).toMatchObject({ code: "no-pr", repo: "o/r", branch: "x", tried: ["t1"] });
+    await f.call("GET /state");
+    expect(loadDeps).toHaveBeenCalledTimes(1); // second navigation does not hit gh again
+    const r = await f.call("POST /redetect");
+    expect(r.status).toBe(422); // still none: the empty state again
+    expect(loadDeps).toHaveBeenCalledTimes(2);
+  });
+  it("GET /checkout reports the watcher status; a pinned PR is not watched", async () => {
+    const f = new Fake();
+    const d = await fullDeps();
+    const status = vi.fn(async () => ({ branch: "o", head: null, changed: true, pr: null, reviewing: 1, pinned: false, checkedAt: "t" }));
+    registerApi(f as any, { root: mkRoot(), contentPrefix: "src/content/docs/", loadDeps: async () => ({ ...d, checkout: { status } }) });
+    expect((await f.call("GET /checkout")).body).toMatchObject({ changed: true, branch: "o" });
+    const g = new Fake();
+    registerApi(g as any, { root: mkRoot(), contentPrefix: "src/content/docs/", loadDeps: async () => d });
+    expect((await g.call("GET /checkout")).body).toMatchObject({ pinned: true, changed: false });
+  });
+  it("POST /redetect after a switch loads the new PR's deps and stops the old drift timer", async () => {
+    const f = new Fake();
+    const d1 = await fullDeps();
+    const d2 = { ...(await fullDeps()), pr: { ...(await fullDeps()).pr, number: 2 } };
+    const stop = vi.spyOn(d1.drift, "stop");
+    const loadDeps = vi.fn().mockResolvedValueOnce(d1).mockResolvedValueOnce(d2);
+    registerApi(f as any, { root: mkRoot(), contentPrefix: "src/content/docs/", loadDeps });
+    expect(((await f.call("GET /state")).body as ApiState).pr.number).toBe(1);
+    expect(((await f.call("POST /redetect")).body as ApiState).pr.number).toBe(2);
+    expect(stop).toHaveBeenCalled();
+  });
+});
+
+async function fullDeps(): Promise<ApiDeps> {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "prr-api-")));
+  return {
+    repo: { owner: "o", name: "r" },
+    pr: { number: 1, headRefOid: HEAD, baseRefName: "main", url: "u", labels: [], title: "T", author: "me" },
+    viewer: "me", dryRun: false, viewedStates: null, files: [], index: new HunkIndex([]),
+    store: new StateStore({ root, repo: "o/r", pr: 1 }),
+    drift: new DriftGuard({ getLocalHead: async () => HEAD, getPrHead: async () => HEAD }),
+    client: { reviewId: undefined } as any,
+    readSource: async () => "",
+  } as ApiDeps;
 }
 
 describe("review API", () => {

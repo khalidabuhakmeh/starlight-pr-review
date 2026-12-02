@@ -53,6 +53,18 @@ const loadedModule = (calls: any) => {
 describe("double registration guard", () => {
   afterEach(() => resetRegistrations());
 
+  it("Astro 7 passes copies of the integrations: the launcher alone still activates", () => {
+    const own = prReview({ yieldToSite: true });
+    const copy = { name: own.name, hooks: { ...own.hooks } }; // a copy, not the same object
+    const calls = { toolbar: 0 };
+    const logs = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const root = pathToFileURL(path.resolve("/tmp/guard-copy") + path.sep);
+    const config: any = { root, srcDir: pathToFileURL(path.resolve("/tmp/guard-copy/src") + path.sep), integrations: [copy], markdown: { processor: { name: "unified", options: { rehypePlugins: [] } } } };
+    (own.hooks["astro:config:setup"] as any)({ command: "dev", config, logger: logs, addDevToolbarApp: () => { calls.toolbar++; }, injectScript: () => {}, updateConfig: () => {} });
+    expect(calls.toolbar).toBe(1);
+    expect(logs.warn).not.toHaveBeenCalled();
+  });
+
   it("single registration activates and does not warn", () => {
     const r = runSite(() => [starlightHost({ adapter: siteAdapter })]);
     expect(r.calls.toolbar).toBe(1);

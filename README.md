@@ -38,8 +38,16 @@ GitHub Enterprise works through `gh`'s host config (`gh auth login --hostname <h
 From a checkout of your docs repository:
 
 ```sh
-npx starlight-pr-review <pr-number> [--repo owner/name] [--site <dir>] [--dry-run]
+npx starlight-pr-review [pr-number] [--repo owner/name] [--site <dir>] [--dry-run]
 ```
+
+The PR number is optional. Without it, the CLI finds the open PR of the branch your checkout is on (`gh pr view`, then GitHub's list of PRs with that head branch). On a detached HEAD, or when the branch has no PR, it looks for the open PR whose head is your `HEAD` commit, else the single open PR that contains it (with several, the one whose head branch matches). It prints which PR it picked and why, then continues as below:
+
+```text
+Reviewing #12 (open PR for branch feature/x)
+```
+
+If it finds none, it stops and lists what it tried, and tells you to pass a number or push the branch and open a PR. It never guesses between several candidates.
 
 It fetches the PR head, adds a throwaway git worktree under `~/.cache/pr-review` (your checkout is never switched or modified), runs `npm ci --ignore-scripts` there, writes a generated `astro.review.config.mjs` that wraps your site's config and loads this package from outside the worktree, then starts `astro dev` on the first free port from 4400 and prints the URL. Open the PR's changed pages and the review UI is there.
 
@@ -78,7 +86,11 @@ export default defineConfig({
 });
 ```
 
-Run `astro dev` on a branch that has an open PR. The plugin finds the repo from `PR_REVIEW_REPO`, else `gh repo view`, else the `origin` remote. It finds the PR from `PR_REVIEW_PR`, else `gh pr view` for the current branch. Set either variable if detection fails, for example `PR_REVIEW_PR=123 npx astro dev`. It does nothing in `astro build`.
+Run `astro dev` on a branch that has an open PR. The plugin finds the repo from `PR_REVIEW_REPO`, else `gh repo view`, else the `origin` remote. It finds the PR in this order: `PR_REVIEW_PR`; `gh pr view` for the current branch; GitHub's open PRs whose head is the current branch; then, for a detached HEAD or a branch without a PR, the open PR for your `HEAD` commit (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`: the PR whose head is that commit, else the single open PR containing it, else the one whose head branch matches). Set either variable if detection fails, for example `PR_REVIEW_PR=123 npx astro dev`.
+
+If no PR is found, the drawer shows an empty state with the branch or commit, what was tried and how to fix it (push the branch and open a PR, set `PR_REVIEW_PR`, or run the CLI with a number), plus a **Retry** button. Detection runs once per page load and when you press Retry (a "no PR" answer is remembered for 10 seconds), never in a loop.
+
+If you switch branches while the server runs, the drawer notices (a local `git` read every 15 seconds; GitHub is asked once per change) and shows a notice such as "You switched to branch X (PR #Y). Reload to review it." with a **Reload** button. It never switches on its own. Unsent drafts stay with the PR they were written for. With `PR_REVIEW_PR` set (and always with the CLI, which pins the PR) branch changes are not watched. It does nothing in `astro build`.
 
 Running `astro dev` this way is not a dry run. Set `PR_REVIEW_DRY_RUN=1` for one.
 
