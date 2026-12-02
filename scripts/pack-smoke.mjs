@@ -112,7 +112,7 @@ async function check(manager, tarball) {
     console.log(`ok: page has ${tags.length} data-pr-* attributes`);
 
     const pageJs = page.text.match(/src="([^"]*astro:scripts\/page\.js[^"]*)"/)?.[1];
-    if (!pageJs) fail("page does not reference the injected page script");
+    if (!pageJs) fail(`page does not reference the injected page script\n${[...page.text.matchAll(/<script[^>]*>/g)].map((m) => m[0]).join("\n")}`);
     const inj = await get(pageJs);
     if (inj.status !== 200) fail(`injected page script returned ${inj.status}`);
     const imp = [...inj.text.matchAll(/(?:from\s*|import\s*)["']([^"']*client\/main[^"']*)["']/g)].map((m) => m[1])[0];
