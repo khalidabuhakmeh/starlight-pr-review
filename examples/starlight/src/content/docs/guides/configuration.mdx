@@ -1,0 +1,55 @@
+---
+title: Configuration
+description: Configure the sample tool with a file or with environment variables.
+sidebar:
+  order: 2
+---
+
+import { Tabs, TabItem, Steps, Card, CardGrid } from '@astrojs/starlight/components';
+import Note from '../../../components/Note.astro';
+
+{/* TODO: document the remaining options once they settle. */}
+
+You can configure the tool in two ways. Pick the one that fits your setup.
+
+<Tabs>
+	<TabItem label="Config file">
+		Create `sample.config.json` in the project root:
+
+		```json title="sample.config.json"
+		{ "port": 4000, "verbose": false }
+		```
+	</TabItem>
+	<TabItem label="Environment">
+		Set `SAMPLE_PORT` and `SAMPLE_VERBOSE` before you start the tool.
+	</TabItem>
+</Tabs>
+
+<Note label="Heads up">Environment variables override the config file.</Note>
+
+## Set it up
+
+<Steps>
+
+1. Create the config file.
+
+2. Start the tool:
+
+   ```sh
+   sample start
+   ```
+
+3. Open the printed address in your browser.
+
+</Steps>
+
+## Related pages
+
+<CardGrid>
+	<Card title="API reference" icon="document">
+		See every option in the [API reference](/reference/api/).
+	</Card>
+	<Card title="Media" icon="seti:image">
+		Learn how images are handled on the [media page](/reference/media/).
+	</Card>
+</CardGrid>

@@ -1,0 +1,30 @@
+---
+title: Sample Docs
+description: A sample Starlight site used to exercise starlight-pr-review.
+template: splash
+hero:
+  tagline: A small site with every kind of content a docs review touches.
+  image:
+    file: ../../assets/houston.webp
+  actions:
+    - text: Getting started
+      link: /guides/getting-started/
+      icon: right-arrow
+    - text: API reference
+      link: /reference/api/
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Where to look
+
+<CardGrid stagger>
+	<Card title="Guides" icon="open-book">
+		Task-focused pages: [getting started](/guides/getting-started/) and [configuration](/guides/configuration/).
+	</Card>
+	<Card title="Reference" icon="document">
+		Lookup pages: the [API](/reference/api/) and [media](/reference/media/).
+	</Card>
+</CardGrid>

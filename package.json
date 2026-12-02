@@ -1,0 +1,87 @@
+{
+  "name": "starlight-pr-review",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Review documentation pull requests on the rendered Starlight site, in dev, and sync comments and suggestions into your own GitHub pending review.",
+  "keywords": [
+    "withastro",
+    "starlight-plugin",
+    "astro-integration",
+    "pr-review",
+    "github"
+  ],
+  "license": "MIT",
+  "author": "Khalid Abuhakmeh",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/khalidabuhakmeh/starlight-pr-review.git"
+  },
+  "bugs": {
+    "url": "https://github.com/khalidabuhakmeh/starlight-pr-review/issues"
+  },
+  "homepage": "https://github.com/khalidabuhakmeh/starlight-pr-review#readme",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./client/*": "./src/client/*",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "starlight-pr-review": "./bin/starlight-pr-review.mjs"
+  },
+  "files": [
+    "dist",
+    "src/client",
+    "src/adapters",
+    "src/shared",
+    "bin",
+    "scripts/check-no-pr-review.mjs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "examples/*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "check:neutral": "node scripts/check-neutral.mjs",
+    "test:build-guard": "node scripts/check-no-pr-review.mjs dist",
+    "test:layout": "node scripts/layout-equivalence.mjs",
+    "test:vt": "node scripts/vt-scroll.mjs",
+    "test:composer-layout": "node scripts/composer-layout.mjs"
+  },
+  "dependencies": {
+    "github-slugger": "2.0.0",
+    "gray-matter": "^4.0.3"
+  },
+  "peerDependencies": {
+    "@astrojs/starlight": ">=0.41.0 <1.0.0",
+    "astro": "^7.0.2"
+  },
+  "devDependencies": {
+    "@astrojs/starlight": "^0.43.2",
+    "@mdx-js/mdx": "^3.1.1",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "astro": "^7.4.14",
+    "jsdom": "^31.0.1",
+    "rehype-expressive-code": "^0.44.4",
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "remark-rehype": "^11.1.2",
+    "typescript": "^7.0.2",
+    "unified": "^11.0.5",
+    "vfile": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

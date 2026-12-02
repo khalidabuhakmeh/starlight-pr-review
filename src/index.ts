@@ -1,0 +1,167 @@
+/**
+ * Dev-only PR review plugin. Does nothing for `astro build`/`preview`, or when PR_REVIEW=0.
+ * Client entrypoints are referenced by path only, never imported, so no client code reaches the build graph.
+ */
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AstroIntegration } from "astro";
+import { VT_HEAD_SCRIPT } from "./client/vt.js";
+import { registerSourceTagging, registerSourceTaggingPost } from "./markdown/register.js";
+import type { PrReviewAdapter } from "./adapters/types.js";
+import { resolveServerAdapter } from "./adapters/defaults.js";
+import { registerApi } from "./server/api.js";
+import { createChannel } from "./server/channel.js";
+import { dryRunFromEnv } from "./server/github/transport.js";
+import { configHostIsLoopback, Guard } from "./server/guard.js";
+import { createLogger } from "./server/log.js";
+import { unsafeRuntimeDir } from "./server/safe-root.js";
+
+export const TOOLBAR_APP_ID = "pr-review";
+
+/**
+ * Toolbar icon: a thumbs-up outline in the dev toolbar's own style (rendered 20×20, white via currentColor).
+ * Path data from Lucide's "thumbs-up" icon (ISC License, https://lucide.dev).
+ */
+const THUMBS_UP_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M7 10v12"/>' +
+  '<path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>' +
+  "</svg>";
+
+export type { PrReviewAdapter, ClientAdapter, PrReviewTheme, SectionLabelContext, PreviewUrlContext } from "./adapters/types.js";
+
+export interface PrReviewOptions {
+  /** Site-specific hooks; every hook is optional. See `adapters/types.ts`. */
+  adapter?: PrReviewAdapter;
+  /** Starlight sidebar config, used by the default section labels. `starlightPrReview` fills it in. */
+  sidebar?: readonly unknown[];
+}
+
+export const CLIENT_ADAPTER_ID = "virtual:starlight-pr-review/client-adapter";
+
+/**
+ * Docs content directory relative to the git root, with a trailing slash. Starlight loads docs from `<srcDir>/content/docs`.
+ * `gitRoot` defaults to `git rev-parse --show-toplevel` run in `root`; without a repository the directory is relative to `root`.
+ */
+export function computeContentPrefix(srcDir: string, root: string, gitRoot?: string): string {
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  let top = gitRoot;
+  if (top === undefined) {
+    try {
+      top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      top = root;
+    }
+  }
+  const rel = relative(real(top), real(resolve(srcDir, "content/docs"))).split("\\").join("/");
+  return rel ? `${rel}/` : "";
+}
+
+/** Source of the virtual module that hands the site's client adapter and theme to the page. */
+export function clientAdapterModuleSource(clientPath: string | undefined, theme: unknown): string {
+  return (
+    (clientPath ? `import site from ${JSON.stringify(clientPath)};\n` : "const site = {};\n") +
+    `export const theme = ${JSON.stringify(theme)};\nexport default site;\n`
+  );
+}
+
+export default function prReview(options: PrReviewOptions = {}): AstroIntegration {
+  const resolved = resolveServerAdapter(options.adapter, options.sidebar);
+  let contentPrefix = "";
+  // Security core (T1.2): every endpoint is denied until astro:server:start confirms a loopback bind.
+  const guard = new Guard();
+  const channel = createChannel({ guard, statusExtra: () => ({ dryRun: dryRunFromEnv() }) });
+  let active = false;
+  let tagging = false;
+  return {
+    name: "pr-review",
+    hooks: {
+      "astro:config:setup": ({ command, config, updateConfig, addDevToolbarApp, injectScript, logger }) => {
+        if (command !== "dev") return;
+        if (process.env.PR_REVIEW === "0") return;
+        active = true;
+
+        logger.info("PR review integration active (dev only)");
+
+        addDevToolbarApp({
+          id: TOOLBAR_APP_ID,
+          name: "PR Review",
+          icon: THUMBS_UP_ICON,
+          entrypoint: fileURLToPath(new URL("./client/toolbar-app.ts", import.meta.url)),
+        });
+        tagging = registerSourceTagging(config.markdown.processor, logger);
+        contentPrefix = computeContentPrefix(fileURLToPath(config.srcDir), fileURLToPath(config.root));
+        const clientPath = resolved.client
+          ? resolved.client.startsWith(".") || isAbsolute(resolved.client)
+            ? resolve(fileURLToPath(config.root), resolved.client)
+            : resolved.client
+          : undefined;
+        const resolvedId = "\0" + CLIENT_ADAPTER_ID;
+        updateConfig({
+          vite: {
+            plugins: [
+              {
+                name: "starlight-pr-review:client-adapter",
+                resolveId: (id: string) => (id === CLIENT_ADAPTER_ID ? resolvedId : undefined),
+                load: (id: string) => (id === resolvedId ? clientAdapterModuleSource(clientPath, resolved.theme) : undefined),
+              },
+            ],
+          },
+        });
+        // The secret is only safe in the page because the API is loopback-only (see server/channel.ts).
+        injectScript("page", channel.scriptSource());
+        injectScript("page", `import ${JSON.stringify(fileURLToPath(new URL("./client/main.ts", import.meta.url)))};`);
+        // Opt-in cross-document view transitions (T1.18): a tiny sync script that only acts while review mode is on.
+        injectScript("head-inline", VT_HEAD_SCRIPT);
+        if (!configHostIsLoopback(config.server?.host)) {
+          logger.warn("server.host is not loopback: PR review API will stay disabled");
+        }
+      },
+      // After every other integration (Expressive Code included) has registered its plugins.
+      "astro:config:done": ({ config, logger }) => {
+        if (active && tagging) registerSourceTaggingPost(config.markdown.processor, logger);
+      },
+      "astro:server:setup": ({ server, logger }) => {
+        if (!active) return;
+        const unsafe = unsafeRuntimeDir(server.config.root);
+        if (unsafe) {
+          active = false; // stay inert: no middleware, no API, and astro:server:start never enables the guard
+          logger.error(`PR review disabled: ${unsafe}. A symlink there could redirect the plugin's file writes.`);
+          return;
+        }
+        server.middlewares.use("/__pr-review", (req, res, next) => channel.middleware(req, res, next));
+        registerApi(channel, { root: server.config.root, logger: createLogger(logger, ""), contentPrefix, adapter: options.adapter, sidebar: options.sidebar });
+      },
+      "astro:server:start": ({ address, logger }) => {
+        if (!active) return;
+        guard.setBound(address);
+        const log = createLogger(logger, "");
+        if (guard.enabled) log.info(`review API enabled on ${address.address}:${address.port} (loopback)`);
+        else log.error(`review API DISABLED: dev server is bound to ${address.address} (non-loopback). Run without --host.`);
+      },
+    },
+  };
+}
+
+/**
+ * Starlight plugin form: adds the integration and hands it the sidebar config for section labels.
+ * Use in `starlight({ plugins: [starlightPrReview()] })`.
+ */
+export function starlightPrReview(options: Pick<PrReviewOptions, "adapter"> = {}) {
+  return {
+    name: "starlight-pr-review",
+    hooks: {
+      "config:setup": ({ config, addIntegration }: { config: { sidebar?: readonly unknown[] }; addIntegration: (i: AstroIntegration) => void }) => {
+        addIntegration(prReview({ adapter: options.adapter, sidebar: config.sidebar }));
+      },
+    },
+  };
+}

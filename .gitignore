@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.astro/
+.idea/
+*.log
+.DS_Store
+*.tgz
+
+# Local agent planning and handoff files
+.weave/

@@ -1,0 +1,15 @@
+---
+interface Props {
+	label?: string;
+}
+const { label = 'Note' } = Astro.props;
+---
+
+<p class="note"><strong>{label}:</strong> <slot /></p>
+
+<style>
+	.note {
+		border-inline-start: 0.25rem solid var(--sl-color-accent);
+		padding-inline-start: 0.75rem;
+	}
+</style>
