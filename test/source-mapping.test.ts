@@ -71,6 +71,15 @@ describe("source tagging (md)", () => {
     expect(tagged(t, "tr").map(lines)).toEqual(["7-7", "9-9", "10-10"]);
   });
 
+  it("CRLF source: code blocks keep the same first line and line count (no stray \\r)", async () => {
+    const lf = readFileSync(fx("basic.md"), "utf8").replace(/\r\n/g, "\n");
+    const t = await runMd("basic.md", lf.replace(/\n/g, "\r\n"));
+    const r = ecRoots(t)[0];
+    expect(lines(r)).toBe("12-16");
+    expect(r.properties["data-pr-code-lines"]).toBe("3");
+    expect(r.properties["data-pr-first"]).toBe("// Program.cs");
+  });
+
   it("EC block with filename title comment: t = 1", async () => {
     const t = await runMd("basic.md");
     const r = ecRoots(t)[0];

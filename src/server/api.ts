@@ -711,7 +711,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     const f = inPr(d, str(query.get("path"), "path"));
     if (f.status === "removed") throw new HttpError(422, "file is deleted in this PR");
     const { start, end } = rangeOf(query);
-    const text = (await source(d, f.filename)).replace(/\n$/, "");
+    const text = (await source(d, f.filename)).replace(/\r\n/g, "\n").replace(/\n$/, "");
     const all = text.split("\n");
     if (end > all.length) throw new HttpError(422, `range ${start}-${end} is beyond the end of the file (${all.length} lines)`);
     const body: SourceResponse = { path: f.filename, start, end, lines: all.slice(start - 1, end) };

@@ -47,7 +47,7 @@ describe("parseRepo", () => {
 
 describe("paths", () => {
   it("builds worktree path, ref, refspec", () => {
-    expect(L.worktreePath("/c", "o", "r", "5")).toBe("/c/o-r-pr-5");
+    expect(L.worktreePath("/c", "o", "r", "5")).toBe(path.join("/c", "o-r-pr-5"));
     expect(L.prRef("o", "r", "5")).toBe("refs/pr-review/o-r/pr-5");
     expect(L.fetchRefspec("o", "r", "5")).toBe("+pull/5/head:refs/pr-review/o-r/pr-5");
     expect(L.fetchUrl("o", "r")).toBe("https://github.com/o/r.git");
@@ -59,9 +59,25 @@ describe("paths", () => {
     expect(L.isInside("/c", "/cx/a")).toBe(false);
     expect(() => L.assertInside("/c", "/tmp/x")).toThrow(/outside/);
   });
+  it("siteError treats backslashes as separators on Windows only, still refusing absolute, drive, UNC and ..", () => {
+    const orig = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const as = (p: string) => Object.defineProperty(process, "platform", { ...orig, value: p });
+    try {
+      as("win32");
+      expect(L.siteError("docs\\site")).toBeNull();
+      expect(L.normalizeSite("docs\\site")).toBe("docs/site");
+      expect(L.siteError("C:\\x")).toMatch(/relative/);
+      expect(L.siteError("\\\\host\\share")).toMatch(/relative/);
+      expect(L.siteError("a\\..\\b")).toMatch(/\.\./);
+      as("linux");
+      expect(L.siteError("docs\\site")).toMatch(/forbidden/);
+    } finally {
+      Object.defineProperty(process, "platform", orig);
+    }
+  });
   it("cacheDir honors env", () => {
-    expect(L.cacheDir({ PR_REVIEW_CACHE: "/x/y" })).toBe("/x/y");
-    expect(L.cacheDir({})).toMatch(/\.cache\/pr-review$/);
+    expect(L.cacheDir({ PR_REVIEW_CACHE: "/x/y" })).toBe(path.resolve("/x/y"));
+    expect(L.cacheDir({})).toMatch(/\.cache[\\/]pr-review$/);
   });
 });
 
@@ -107,7 +123,7 @@ describe("--repo / --site parsing", () => {
     expect(parse(["1", "--site=./docs//site/"]).site).toBe("docs/site");
     expect(parse(["1", "--site", "."]).site).toBe(".");
   });
-  it.each(["/etc", "/abs/dir", "..", "../x", "a/../../x", "a/..", "C:\\x", "a\\b", ""])("rejects --site %j", (bad) => {
+  it.each(["/etc", "/abs/dir", "..", "../x", "a/../../x", "a/..", "C:\\x", ...(process.platform === "win32" ? [] : ["a\\b"]) /* a valid separator on Windows */, ""])("rejects --site %j", (bad) => {
     expect(parse(["1", `--site=${bad}`]).error).toBeTruthy();
   });
   it("--site needs a value", () => {

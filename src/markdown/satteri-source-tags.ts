@@ -67,7 +67,7 @@ export function satteriPrSourceTags(options: Opts = {}) {
             ctx.setProperty(node, ATTR_LINES, r);
             return;
           }
-          const lines = String(ctx.textContent(code)).replace(/\n$/, "").split("\n");
+          const lines = String(ctx.textContent(code)).replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
           st.blocks.push({ lines: r, codeLines: lines.length, first: lines[0].slice(0, 40) });
         }),
       },

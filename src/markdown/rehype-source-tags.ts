@@ -122,7 +122,7 @@ function tag(tree: any, file: any, options: { root?: string }) {
           const cls = n.properties?.className;
           const isMermaid = Array.isArray(cls) ? cls.includes("mermaid") : cls === "mermaid";
           if (code && !isMermaid) {
-            const text = textOf(code).replace(/\n$/, "");
+            const text = textOf(code).replace(/\r\n?/g, "\n").replace(/\n$/, "");
             data.codeBlocks.push({ lines: range ?? "", codeLines: text.split("\n").length, first: text.split("\n")[0].slice(0, 40) });
           } else if (isMermaid && range) {
             // astro-mermaid emits raw `<pre class="mermaid">`; attributes are additive, so tag directly.

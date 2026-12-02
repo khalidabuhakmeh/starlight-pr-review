@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import prReview from "../src/index.js";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 function run(command: string) {
   const rehypePlugins: unknown[] = [];
@@ -9,7 +11,7 @@ function run(command: string) {
     injectScript: vi.fn(),
     updateConfig: vi.fn(),
     logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    config: { root: new URL("file:///tmp/site/"), srcDir: new URL("file:///tmp/site/src/"), markdown: { processor: { name: "unified", options: { rehypePlugins } } } },
+    config: { root: pathToFileURL(path.resolve("/tmp/site") + path.sep), srcDir: pathToFileURL(path.resolve("/tmp/site/src") + path.sep), markdown: { processor: { name: "unified", options: { rehypePlugins } } } },
   };
   (prReview().hooks["astro:config:setup"] as any)(ctx);
   return { ctx, rehypePlugins };

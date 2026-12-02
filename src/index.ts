@@ -55,7 +55,7 @@ export const CLIENT_ADAPTER_ID = "virtual:starlight-pr-review/client-adapter";
 export function computeContentPrefix(srcDir: string, root: string, gitRoot?: string): string {
   const real = (p: string) => {
     try {
-      return realpathSync(p);
+      return realpathSync.native(p); // expands Windows 8.3 short names (RUNNER~1) so both sides compare equal
     } catch {
       return resolve(p);
     }
