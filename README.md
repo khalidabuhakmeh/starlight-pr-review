@@ -20,7 +20,14 @@ Site-specific behaviour (URL mapping, titles and similar) is supplied through an
 
 ## CLI
 
-A `starlight-pr-review` CLI is coming. The `bin` entry is currently a placeholder that exits with status 1.
+```sh
+npx starlight-pr-review <pr-number> [--repo owner/name] [--site <dir>] [--port <n>] [--refresh] [--dry-run] [--allow-untrusted-code] [--ignore-lock]
+npx starlight-pr-review --clean <pr-number>
+```
+
+Run it inside a checkout of a Starlight site. It puts the PR head in a throwaway git worktree, installs dependencies with `npm ci --ignore-scripts`, writes a generated review config that loads this package's integration from outside the worktree, and starts `astro dev` there. Your own checkout is untouched. `--help` lists every flag.
+
+`--dry-run` guarantees only that the plugin never writes to GitHub. It does not sandbox the PR's own site code (its Astro config, integrations and components), which still runs on your machine with your access. The trust gate controls that: PRs from outsiders need `--allow-untrusted-code` plus confirmation.
 
 ## Try it
 
@@ -32,7 +39,7 @@ A `starlight-pr-review` CLI is coming. The `bin` entry is currently a placeholde
 npm run sample -- <pr> --repo owner/name
 ```
 
-Works for any repo with a Starlight site and open PRs you can read. It clones the repo into `.sandbox/`, checks out the PR, runs the site with this repo's plugin and prints the URL (default port 4401; `--port <n>` to change it). It is **always a dry run**: nothing is written to GitHub. PRs from forks or non-collaborators need `--allow-untrusted-code`, because reviewing runs the PR's code.
+Works for any repo with a Starlight site and open PRs you can read. It clones the repo into `.sandbox/`, checks out the PR, runs the site with this repo's plugin and prints the URL (default port 4401; `--port <n>` to change it). It always runs the plugin in dry-run mode, so the plugin never writes to GitHub. That does not sandbox the PR's own site code (Astro config, integrations, components), which still runs on your machine with your access. PRs from forks or non-collaborators need `--allow-untrusted-code`, because reviewing runs the PR's code.
 
 To skip `--repo`, set `SAMPLE_REPO` or put `{ "repo": "owner/name" }` in the gitignored `.sample.local.json`.
 
