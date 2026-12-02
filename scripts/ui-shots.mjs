@@ -1,6 +1,6 @@
 // Screenshot helper for the review UI (not a test). Drives your own dev instance in a real browser, light and dark, at two sizes.
 //   npx -y -p playwright@1 node scripts/ui-shots.mjs --base http://127.0.0.1:<port> --page /<route>/ --out <dir> [--shots a,b,c]
-// Shots: panel, docked, rail, empty, chips, longline, composer
+// Shots: panel, docked, rail, empty, chips, longline, composer, variant, rows, modal (pass --tag to prefix file names, e.g. pr1)
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -74,6 +74,7 @@ for (const [w, h] of [[1024, 700], [1440, 900]]) for (const theme of ["light", "
     await page.waitForTimeout(800);
     await sh(".composer-actions button.primary").click();
     await page.waitForTimeout(1000);
+    await sh(".dm .dm-close").click().catch(() => {});
     await sh("button[aria-label='Collapse PR review (Esc)']").click();
     await page.waitForTimeout(300);
     await shot(page, "rail", { clip: { x: w - 120, y: 0, width: 120, height: Math.min(h, 400) } });
@@ -123,6 +124,44 @@ for (const [w, h] of [[1024, 700], [1440, 900]]) for (const theme of ["light", "
     }
     await ctx.close();
   }
+  if (WANT.includes("rows") || WANT.includes("modal")) {
+    const { ctx, page, sh } = await open(w, h, theme);
+    const tw = sh("li.file.current .twisty").first();
+    if ((await tw.textContent())?.includes("▸")) await tw.click();
+    await page.waitForTimeout(300);
+    const PFX = arg("tag", "");
+    if (WANT.includes("rows")) {
+      await sh("li.file.current").first().scrollIntoViewIfNeeded();
+      const m = await page.evaluate(() => [...document.querySelector("pr-review-host").shadowRoot.querySelectorAll("li.change")].map((r) => ({ h: Math.round(r.getBoundingClientRect().height), label: r.querySelector(".change-link").scrollWidth > r.querySelector(".change-link").clientWidth ? "truncated" : "fits" })));
+      log.push(`${PFX}${tag} change rows: ${JSON.stringify(m)}`);
+      await shot(page, `${PFX}rows`, { clip: { x: w - (w > 1200 ? 380 : 380), y: 0, width: 380, height: h } });
+    }
+    if (WANT.includes("modal")) {
+      await sh("li.change .change-diff-btn").first().click();
+      await sh(".dm .pdv-row").first().waitFor({ timeout: 20000 });
+      await page.waitForTimeout(500);
+      const m = await page.evaluate(() => { const r = document.querySelector("pr-review-host").shadowRoot; const b = r.querySelector(".dm").getBoundingClientRect(); const sc = r.querySelector(".pdv-scroll"); return { w: Math.round(b.width), h: Math.round(b.height), font: getComputedStyle(r.querySelector(".dm-title")).fontFamily.slice(0, 40), scrollW: sc.scrollWidth, clientW: sc.clientWidth }; });
+      log.push(`${PFX}${tag} modal: ${JSON.stringify(m)}`);
+      await shot(page, `${PFX}modal-wrap-on`);
+      await sh("label.dm-toggle:has-text('Wrap lines') input").uncheck();
+      await page.waitForTimeout(300);
+      const m2 = await page.evaluate(() => { const sc = document.querySelector("pr-review-host").shadowRoot.querySelector(".pdv-scroll"); return { scrollW: sc.scrollWidth, clientW: sc.clientWidth, more: sc.parentElement.dataset.moreRight }; });
+      log.push(`${PFX}${tag} modal wrap off: ${JSON.stringify(m2)}`);
+      await shot(page, `${PFX}modal-wrap-off`);
+      await sh("label.dm-toggle:has-text('Side-by-side') input").check();
+      await page.waitForTimeout(300);
+      await shot(page, `${PFX}modal-split`);
+      await sh("label.dm-toggle:has-text('Side-by-side') input").uncheck();
+      await sh("label.dm-toggle:has-text('Wrap lines') input").check();
+      // a comment from a line: the drawer stays visible beside the modal
+      await sh(".dm .pdv-add").first().hover();
+      await sh(".dm .pdv-add button.pdv-plus").first().click({ force: true });
+      await sh(".composer .composer-foot").waitFor({ timeout: 10000 }).catch(() => {});
+      await page.waitForTimeout(500);
+      await shot(page, `${PFX}modal-comment`);
+    }
+    await ctx.close();
+  }
   if (WANT.includes("variant")) {
     // "Show on page" for a change that sits in a tab that is not selected
     const { ctx, page, sh } = await open(w, h, theme);
@@ -151,6 +190,7 @@ for (const [w, h] of [[1024, 700], [1440, 900]]) for (const theme of ["light", "
     await plus.click({ force: true });
     await sh(".composer .composer-foot").waitFor();
     await sh(".composer textarea:not(.mono)").fill("Please check this line.");
+    await sh(".dm .dm-close").click().catch(() => {}); // the composer lives in the drawer; the states below are shown without the modal
     await page.waitForTimeout(500);
     // 1. discard prompt: Cancel with unsaved text asks first, inline
     await sh(".composer-actions button:has-text('Cancel')").click();
