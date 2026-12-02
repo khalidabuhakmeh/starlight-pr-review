@@ -167,9 +167,15 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         // through the registry (instances added by Starlight's addIntegration that ran before this one).
         const self = integrationRef;
         const all = ((config as { integrations?: readonly { name?: string }[] }).integrations ?? []) as readonly unknown[];
-        const listed = all.some((i) => i && i !== self && (i as { name?: string }).name === "pr-review");
+        // Newer Astro hands the hooks a copy of each integration object, so identity is not enough: the same setup hook function marks a copy of the same instance.
+        const same = (a: unknown, b: AstroIntegration): boolean => {
+          if (a === b) return true;
+          const hook = (a as AstroIntegration | undefined)?.hooks?.["astro:config:setup"];
+          return hook !== undefined && hook === b.hooks["astro:config:setup"];
+        };
+        const listed = all.some((i) => i && !same(i, self) && (i as { name?: string }).name === "pr-review");
         let existing = registrations.get(rootKey);
-        if (existing && !all.includes(existing.ref)) existing = undefined; // left over from an earlier config load
+        if (existing && !all.some((i) => same(i, existing!.ref))) existing = undefined; // left over from an earlier config load
         let takeover: Registration | undefined;
         if (existing) {
           if (yielding || !existing.yielding) {
