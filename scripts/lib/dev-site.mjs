@@ -91,6 +91,6 @@ export function extractTags(html) {
   return out;
 }
 
-/** Log lines that look like warnings or errors, minus a known benign Starlight notice (optional i18n collection). */
+/** Log lines that look like warnings or errors, minus two known benign notices: Starlight's optional i18n collection, and the plugin's "gh not logged in" (the smoke runs without GitHub; whether it logs depends on timing). */
 export const badLogLines = (log) =>
-  log.split("\n").filter((l) => /\[(warn|error)\]|\berror\b|\bwarn(ing)?\b|"level":"(warn|error)"/i.test(l) && !/collection \\?"i18n\\?" does not exist/.test(l));
+  log.split("\n").filter((l) => /\[(warn|error)\]|\berror\b|\bwarn(ing)?\b|"level":"(warn|error)"/i.test(l) && !/GitHub CLI is not logged in/.test(l) && !/collection \\?"i18n\\?" does not exist/.test(l));
