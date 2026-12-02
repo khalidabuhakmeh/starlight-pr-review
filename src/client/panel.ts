@@ -118,7 +118,10 @@ function pathSpan(p: string): HTMLElement {
   const trimmed = p.endsWith("/") && p.length > 1 ? p.slice(0, -1) : p;
   const i = trimmed.lastIndexOf("/");
   const w = el("span", "pth");
-  w.append(el("span", "pth-dir", trimmed.slice(0, i + 1)), el("span", "pth-base", trimmed.slice(i + 1) + (trimmed === p ? "" : "/")));
+  // the separator before the last segment stays outside the shrinking directory, so the elision reads "/ref…/migration/"
+  w.append(el("span", "pth-dir", i > 0 ? trimmed.slice(0, i) : ""));
+  if (i >= 0) w.append(el("span", "pth-sep", "/"));
+  w.append(el("span", "pth-base", trimmed.slice(i + 1) + (trimmed === p ? "" : "/")));
   return w;
 }
 export function renameTail(from: string, to: string): HTMLElement {

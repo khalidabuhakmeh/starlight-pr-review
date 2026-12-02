@@ -43,6 +43,9 @@ describe("file list labels", () => {
     const tail = panel.root.querySelector(".ftail.rn")!;
     expect(tail.textContent).toBe("/legacy/another/very/long/path/old-name/ → /guides/some/very/long/new-name/");
     expect([...tail.querySelectorAll(".pth-base")].map((e) => e.textContent)).toEqual(["old-name/", "new-name/"]);
+    // the slash before the last segment is its own fixed span, never inside the shrinking (ellipsised) directory
+    expect([...tail.querySelectorAll(".pth-dir")].map((e) => e.textContent)).toEqual(["/legacy/another/very/long/path", "/guides/some/very/long"]);
+    expect([...tail.querySelectorAll(".pth-sep")].map((e) => e.textContent)).toEqual(["/", "/"]);
     expect(panel.root.querySelector(".fname")!.getAttribute("title")).toContain("/legacy/another/very/long/path/old-name/ → /guides/some/very/long/new-name/");
   });
   it("the filter matches title, route and path with every term", () => {

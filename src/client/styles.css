@@ -342,14 +342,13 @@ header.top { gap: 4px; padding: 8px 16px; }
 .seg button:first-child, .seg button:last-child { border-radius: var(--prr-radius-sm); margin: 0; }
 button.help-btn, button.dock-btn { border: 0; color: var(--prr-muted); }
 button.dock-btn { font-size: 12px; padding: 4px 8px; }
-.meta-line { color: var(--prr-muted); font-size: 12px; gap: 8px; }
-.meta-line > * + *::before { content: "·"; margin-right: 8px; color: var(--prr-muted); }
+/* no "·" separators: when the count wraps at the narrowest drawer, a line must never start with one. Spacing alone separates the byline, the badge and the count. */
+.meta-line { color: var(--prr-muted); font-size: 12px; gap: 2px 10px; }
 .meta-line .who { gap: 8px; }
 .meta-line .who > * + *::before, .meta-line .syncEl::before { content: none; }
 .meta-line .dry { flex: none; color: var(--prr-muted); }
 .meta-line .dry.mock { color: var(--prr-accent); }
 .meta-line > .meta { margin-left: 0; }
-.meta-line .badge::before { content: "·"; margin-right: 8px; }
 .hbar { height: 2px; border-radius: 1px; background: var(--prr-surface-2); overflow: hidden; }
 .hbar-fill { height: 100%; background: var(--prr-accent); transition: width .2s ease; }
 .banner.tip { display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; color: var(--prr-muted); font-size: 12px; }
@@ -564,6 +563,6 @@ li.change[data-pending] { background: color-mix(in srgb, var(--prr-accent) 12%, 
 .fname:has(.ftail.rn) { flex-wrap: wrap; row-gap: 0; }
 .ftail.rn { display: flex; align-items: baseline; flex: 1 1 100%; overflow: hidden; }
 .ftail.rn .pth { display: flex; min-width: 0; flex: 0 1 auto; overflow: hidden; }
-.ftail.rn .pth-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
-.ftail.rn .pth-base, .ftail.rn .pth-arrow { flex: none; white-space: pre; }
+.ftail.rn .pth-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1000 auto; } /* the directory gives way first (middle ellipsis) */
+.ftail.rn .pth-base, .ftail.rn .pth-sep, .ftail.rn .pth-arrow { flex: none; white-space: pre; } /* the last segment stays whole; only the narrowest drawer clips the end of the pair */
 .ftail.rn .pth-arrow { color: var(--prr-muted); }

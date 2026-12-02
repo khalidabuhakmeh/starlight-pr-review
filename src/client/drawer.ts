@@ -1425,6 +1425,7 @@ export class Drawer {
 
   /** Re-highlight current page in the panel after soft navigation. */
   refresh() {
+    if (this.alive) this.applyDock(); // a view-transition swap may have replaced the site's header bar: find it again
     if (this.alive && this.state) {
       this.panel.render(this.state.files);
       this.updateCounter();

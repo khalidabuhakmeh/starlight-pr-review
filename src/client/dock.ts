@@ -19,9 +19,14 @@ function navHeight(doc: Document): number {
   return rem ? Number(rem[1]) * 16 : 0;
 }
 
+/** Never touched by the fallback: the Astro dev toolbar and everything of ours. */
+const OFF_LIMITS = "astro-dev-toolbar, pr-review-host";
+/** Only real navigation landmarks qualify; an arbitrary <div> banner (announcement, cookie bar, toolbar) never does, however it is positioned. */
+const SEMANTIC_BARS = 'header, nav, [role="banner"]';
+
 /**
- * Mark fixed full-width bars at the top of the page that no known selector covers. Returns how many bars the CSS will move (marked or matched by a known selector).
- * Never throws; with no layout engine (or nothing found) it returns the selector matches only.
+ * Mark a fixed or sticky, (nearly) full-width landmark (`header`, `nav`, `[role=banner]`) at the top of the page that no known selector covers.
+ * Returns how many bars the CSS will move (marked or matched by a known selector). Never throws; with no layout engine or nothing found it returns the selector matches only.
  */
 export function markDockBars(doc: Document): number {
   const win = doc.defaultView;
@@ -32,11 +37,10 @@ export function markDockBars(doc: Document): number {
     if (!win || known > 0) return known;
     const nav = navHeight(doc);
     let found = 0;
-    // any of the first three levels under <body>: the bar need not be a <header> in future markup
-    for (const e of doc.querySelectorAll("body > *, body > * > *, body > * > * > *")) {
-      if (e.closest("pr-review-host")) continue;
-      const cs = win.getComputedStyle(e);
-      if (cs.position !== "fixed") continue;
+    for (const e of doc.querySelectorAll(SEMANTIC_BARS)) {
+      if (e.closest(OFF_LIMITS)) continue;
+      const pos = win.getComputedStyle(e).position;
+      if (pos !== "fixed" && pos !== "sticky") continue;
       const r = e.getBoundingClientRect();
       const wide = r.width >= win.innerWidth * 0.9;
       const top = r.top <= 1;
