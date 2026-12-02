@@ -2,6 +2,7 @@
 import {
   API,
   type ApiState,
+  type CheckoutStatus,
   type ClassifyResponse,
   type CreateDraftRequest,
   type CreateDraftResponse,
@@ -136,6 +137,9 @@ export const api = {
       throw e;
     }
   },
+  checkout: (): Promise<CheckoutStatus | null> => (isMock() ? Promise.resolve(null) : call<CheckoutStatus>(API.checkout)),
+  /** Re-runs PR detection on the server for the current checkout. Throws the 422 no-pr error when there is still no PR. */
+  redetect: (): Promise<ApiState> => (isMock() ? Promise.resolve(m()) : call<ApiState>(API.redetect, undefined, {})),
   classify: (path: string, start: number, end: number, side?: "LEFT") => (isMock() ? unsupported("classify") : call<ClassifyResponse>(API.classify, { path, start, end, ...(side ? { side } : {}) })),
   source: (path: string, start: number, end: number) => (isMock() ? unsupported("source") : call<SourceResponse>(API.source, { path, start, end })),
   enclosing: (path: string, line: number) => (isMock() ? unsupported("enclosing") : call<EnclosingResponse>(API.enclosing, { path, line })),

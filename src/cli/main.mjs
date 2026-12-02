@@ -8,6 +8,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { PrNotFoundError, findPr } from "../shared/pr-detect.mjs";
 import {
   MIN_PORT, TRUST_QUERY, UNTRUSTED_WARNING, assertWorktreeSafe, decideTrust, describeTrust, sensitiveChanges, assertInside, cacheDir, fetchRefspec, fetchUrl,
   detectSite, findConfigFile, guardedRels, needsInstall, sitePaths, validateSite, integrationUrl, writeFileNoFollow, DRY_RUN_NOTICE, REVIEW_CONFIG_NAME, parseArgs, parseRepo, passthroughEnv, prRef, reviewConfigSource, worktreePath,
@@ -15,12 +16,15 @@ import {
 
 const win = process.platform === "win32";
 const pexec = promisify(execFile);
-const HELP = `Usage: starlight-pr-review <pr-number> [--repo owner/name] [--site <dir>] [--port <n>] [--refresh] [--dry-run] [--allow-untrusted-code] [--ignore-lock]
+const HELP = `Usage: starlight-pr-review [pr-number] [--repo owner/name] [--site <dir>] [--port <n>] [--refresh] [--dry-run] [--allow-untrusted-code] [--ignore-lock]
        starlight-pr-review --clean <pr-number> [--print-only]
 
 Opens a PR in a throwaway git worktree, installs its dependencies, and starts the dev server there with the
 review plugin loaded from this package. Your own checkout is never switched or modified.
 
+PR: pass a number, or leave it out to review the open PR of the branch your checkout is on (found with gh, else by the
+    commit HEAD points at, which also works on a detached HEAD). PR_REVIEW_PR=<n> is honoured too. The CLI prints which
+    PR it picked and why. If none is found it stops and lists what it tried.
 Repo: --repo owner/name, else PR_REVIEW_REPO, else the 'origin' remote of the current checkout.
 Site: --site <dir> is the repo-relative directory holding astro.config.*. Without it, it is detected in YOUR checkout:
       the current directory, else the repo root, else the only first-level subdirectory that has one.
@@ -98,6 +102,31 @@ const topLevel = await read("git", ["rev-parse", "--show-toplevel"]);
 const cache = cacheDir();
 const { owner, repo } = await resolveRepo();
 const slug = `${owner}/${repo}`;
+// PR: an explicit number wins; otherwise detect it from the reviewer's checkout (same rules as the plugin).
+let prReason = "given on the command line";
+if (opts.pr === null) {
+  const ghRun = async (cmd, args, o = {}) => {
+    try { const r = await pexec(cmd, args, { ...o, shell: false, maxBuffer: 64 * 1024 * 1024 }); return { code: 0, stdout: r.stdout, stderr: r.stderr }; }
+    catch (e) { return { code: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: e.stderr ?? String(e.message ?? e) }; }
+  };
+  const rest = async (method, apiPath) => {
+    const r = await ghRun("gh", ["api", apiPath, "--method", method, "-H", "Accept: application/vnd.github+json"], { cwd: topLevel });
+    if (r.code === 0) { try { return { status: 200, body: JSON.parse(r.stdout) }; } catch { return { status: 0, body: null }; } }
+    const m = /HTTP (\d{3})/.exec(r.stderr);
+    return { status: m ? Number(m[1]) : 0, body: null };
+  };
+  try {
+    const found = await findPr({ owner, name: repo }, { run: ghRun, rest, cwd: topLevel, env: process.env });
+    opts.pr = String(found.meta.number);
+    prReason = found.reason;
+  } catch (e) {
+    console.error(e instanceof PrNotFoundError ? `${e.message}\n\nExample: npx starlight-pr-review 123` : `Could not determine the PR: ${e.message}`);
+    process.exit(1);
+  }
+} else if (process.env.PR_REVIEW_PR?.trim() && process.env.PR_REVIEW_PR.trim() !== opts.pr) {
+  prReason = `given on the command line; PR_REVIEW_PR=${process.env.PR_REVIEW_PR.trim()} is ignored`;
+}
+if (!opts.clean) console.log(`Reviewing #${opts.pr} (${prReason})`);
 const wt = assertInside(cache, worktreePath(cache, owner, repo, opts.pr));
 const ref = prRef(owner, repo, opts.pr);
 // The site dir comes from --site or from the REVIEWER's checkout, never from the PR tree.

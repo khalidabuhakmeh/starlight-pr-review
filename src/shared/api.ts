@@ -122,6 +122,35 @@ export interface ApiState {
   progress: ViewedProgress;
 }
 
+/** `details` of the 422 that GET /state answers when no PR could be determined for the checkout. */
+export interface NoPrDetails {
+  code: "no-pr";
+  repo: string;
+  /** Current branch; null when HEAD is detached. */
+  branch: string | null;
+  head: string | null;
+  /** What was tried, in order. */
+  tried: string[];
+  candidates: number[];
+}
+
+/** GET /checkout: where the reviewer's checkout is now, compared with the PR being reviewed. */
+export interface CheckoutStatus {
+  branch: string | null;
+  head: string | null;
+  /** The branch (or detached commit) differs from the one the PR was detected for. */
+  changed: boolean;
+  /** The open PR of the new checkout; null when there is none (or when nothing changed). */
+  pr: { number: number; headRefName: string; url: string } | null;
+  /** The lookup itself failed (not "no PR"). */
+  error?: string;
+  /** The PR under review. */
+  reviewing: number;
+  /** PR_REVIEW_PR pins the PR, so branch changes are not watched. */
+  pinned: boolean;
+  checkedAt: string;
+}
+
 export interface CreateDraftRequest {
   path: string;
   /** Required unless `subject` is "file", where it is optional and ignored. */
@@ -417,6 +446,10 @@ export const API = {
   deleteDraft: "POST /drafts/delete",
   /** SubmitRequest -> SubmitResponse. 409 with details: SubmitBlockedDetails when synced comments went missing remotely. */
   submit: "POST /submit",
+  /** -> CheckoutStatus. Reads the local branch; asks GitHub only after the branch changed, once per change. */
+  checkout: "GET /checkout",
+  /** -> ApiState. Re-runs PR detection for the current checkout (empty-state Retry, or Reload after a branch switch). */
+  redetect: "POST /redetect",
   /** ViewedRequest -> ViewedResponse. No drift check (viewed state is not anchored to lines). */
   viewed: "POST /viewed",
   /** ?refresh=1 -> ThreadsResponse. Cached in memory; deliberately not part of /state. */

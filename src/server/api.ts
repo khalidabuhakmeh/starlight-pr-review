@@ -7,7 +7,7 @@ import { resolveServerAdapter } from "../adapters/defaults.js";
 import type { PrReviewAdapter } from "../adapters/types.js";
 import { createHash, randomUUID } from "node:crypto";
 import type {
-  ApiBinary, ApiFile, ApiReviewThread, ReplyRequest, ReplyResponse, ResolveRequest, ResolveResponse, ThreadsResponse, ApiHunk, ApiState, GithubViewedState, MissingDraft, RepairResponse, StaleDraft, SubmitBlockedDetails, ViewedFileResult, ViewedProgress, ViewedRequest, ViewedResponse, ClassifyResponse, DiffResponse, ApiDiffHunk, CreateDraftRequest, CreateDraftResponse, DeleteDraftRequest, EnclosingResponse,
+  ApiBinary, ApiFile, ApiReviewThread, ReplyRequest, ReplyResponse, ResolveRequest, ResolveResponse, ThreadsResponse, ApiHunk, ApiState, CheckoutStatus, GithubViewedState, MissingDraft, RepairResponse, StaleDraft, SubmitBlockedDetails, ViewedFileResult, ViewedProgress, ViewedRequest, ViewedResponse, ClassifyResponse, DiffResponse, ApiDiffHunk, CreateDraftRequest, CreateDraftResponse, DeleteDraftRequest, EnclosingResponse,
   SourceResponse, SubmitRequest, SubmitResponse, UpdateDraftRequest, UpdateDraftResponse,
 } from "../shared/api.js";
 import { formatFileBody, formatLineBody, MAX_COMMENT_CHARS } from "../shared/format-body.js";
@@ -22,7 +22,8 @@ import { checkGh } from "./github/preflight.js";
 import { resolveHost } from "./github/host.js";
 import { createTransport, dryRunFromEnv, type Transport } from "./github/transport.js";
 import { createLogger, type Logger } from "./log.js";
-import { detectPr, detectRepo } from "./pr/detect.js";
+import { detectPrDetailed, detectRepo, PrNotFoundError, readCheckout } from "./pr/detect.js";
+import { createSwitchWatcher, type SwitchWatcher } from "./pr/switch.js";
 import { createBlobAccess, type BlobAccess, type BlobSide } from "./pr/blobs.js";
 import { extOf, imageMime, MAX_BLOB_BYTES, MAX_PATCH_CHARS, OTHER_BINARY_EXTS } from "../shared/blob.js";
 import { createDriftGuard, type DriftGuard } from "./pr/drift.js";
@@ -44,6 +45,8 @@ export interface ApiDeps {
   index: HunkIndex;
   store: StateStore;
   drift: DriftGuard;
+  /** Watches for a branch switch; absent when the PR is pinned (PR_REVIEW_PR). */
+  checkout?: SwitchWatcher;
   client: Pick<GitHubClient, "getOrCreatePendingReview" | "addThread" | "updateComment" | "deleteComment" | "submit" | "findCommentByMarker" | "readPending" | "setFileViewed" | "listViewedStates" | "listThreads" | "addReply" | "setThreadResolved"> & { reviewId?: string };
   /** 64px avatar URLs (T1.19); "" / absent when unknown. */
   avatars?: { viewer?: string; author?: string };
@@ -130,7 +133,9 @@ export async function createDefaultDeps(root: string, logger: Logger): Promise<A
   if (!check.ok) throw new Error(check.message);
   const boot = createTransport({ root, pr: "detect", dryRun: false, host });
   const repo = await detectRepo({ cwd: root });
-  const meta = await detectPr(repo, boot, { cwd: root });
+  const baseline = await readCheckout(run, root);
+  const found = await detectPrDetailed(repo, boot, { cwd: root });
+  const meta = found.meta;
   const transport: Transport = createTransport({ root, pr: meta.number, dryRun, host });
   const slug = `${repo.owner}/${repo.name}`;
   const pull = await transport.rest<any>("GET", `/repos/${slug}/pulls/${meta.number}`);
@@ -174,7 +179,8 @@ export async function createDefaultDeps(root: string, logger: Logger): Promise<A
     if (c.status === 200 && typeof c.body?.content === "string") return Buffer.from(c.body.content, "base64").toString("utf8");
     throw new Error(`cannot read ${path} at the merge-base`);
   });
-  logger.info(`PR review target: ${slug}#${meta.number} @ ${headRefOid.slice(0, 7)}${dryRun ? " (DRY RUN)" : ""}`);
+  logger.info(`PR review target: ${slug}#${meta.number} @ ${headRefOid.slice(0, 7)} (${found.reason})${dryRun ? " (DRY RUN)" : ""}`);
+  const pinned = Boolean(process.env.PR_REVIEW_PR?.trim());
   return {
     repo,
     pr: { ...meta, headRefOid, title: pull.body.title ?? "", author: pull.body.user?.login ?? "" },
@@ -185,6 +191,7 @@ export async function createDefaultDeps(root: string, logger: Logger): Promise<A
     index: new HunkIndex(files),
     store: new StateStore({ root, repo: slug, pr: meta.number, logger }),
     drift,
+    checkout: pinned ? undefined : createSwitchWatcher({ root, repo, rest: (m, p) => boot.rest(m, p), reviewing: meta.number, baseline }),
     client,
     viewedStates,
     readSource,
@@ -206,9 +213,19 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       .then((c) => { if (!c.ok) log.error(c.message!); })
       .catch(() => undefined);
   }
+  // "No PR for this checkout" is remembered briefly so page navigations do not each run several gh calls; Retry (POST /redetect) clears it.
+  const NO_PR_TTL_MS = 10_000;
+  let noPr: { err: HttpError; at: number } | undefined;
   const deps = (): Promise<ApiDeps> => {
+    if (noPr && Date.now() - noPr.at < NO_PR_TTL_MS) return Promise.reject(noPr.err);
+    noPr = undefined;
     depsP ??= (opts.loadDeps ?? (() => createDefaultDeps(opts.root, log)))().catch((e) => {
       depsP = undefined; // let the next request retry
+      if (e instanceof PrNotFoundError) {
+        const err = new HttpError(422, e.message, { code: "no-pr", repo: e.slug, branch: e.branch, head: e.sha, tried: e.tried, candidates: e.candidates });
+        noPr = { err, at: Date.now() };
+        throw err;
+      }
       if (e instanceof HttpError) throw e;
       throw new HttpError(502, `PR review is not ready: ${(e as Error).message}`);
     });
@@ -701,6 +718,27 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
   };
 
   route("GET /state", async () => ({ body: await buildState() }));
+
+  route("GET /checkout", async () => {
+    const d = await deps();
+    const body: CheckoutStatus = d.checkout
+      ? await d.checkout.status()
+      : { branch: null, head: null, changed: false, pr: null, reviewing: d.pr.number, pinned: true, checkedAt: new Date().toISOString() };
+    return { body };
+  });
+
+  /** Drop the PR data (and a remembered "no PR") and detect again for the checkout as it is now. Nothing is written to GitHub. */
+  route("POST /redetect", async () =>
+    exclusive(async () => {
+      if (submitting) throw new HttpError(409, "a submit is in flight; try again when it has finished");
+      const old = await depsP?.catch(() => undefined);
+      old?.drift.stop();
+      depsP = undefined;
+      noPr = undefined;
+      threadsCache = undefined;
+      return { body: await buildState() };
+    }),
+  );
 
   const rangeOf = (q: URLSearchParams) => {
     const start = int(q.get("start"), "start");

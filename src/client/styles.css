@@ -546,3 +546,14 @@ li.change[data-pending] { background: color-mix(in srgb, var(--prr-accent) 12%, 
 @media (prefers-reduced-motion: no-preference) { .dm-skel { animation: prr-skel 1.2s ease-in-out infinite; } }
 @keyframes prr-skel { 50% { opacity: .5; } }
 .dm-retry { color: var(--sl-color-text-accent, var(--prr-accent)); text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---- no PR found / branch switch ---- */
+.empty.no-pr { padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.empty.no-pr .empty-title { margin: 0; font-size: 14px; font-weight: 600; }
+.empty.no-pr p, .empty.no-pr ul { margin: 0; }
+.empty.no-pr ul { padding-left: 18px; }
+.empty.no-pr .empty-label { margin-top: 6px; font-weight: 600; color: var(--prr-muted); font-size: 12px; }
+.empty.no-pr code { font-family: var(--prr-mono); font-size: 11px; user-select: all; }
+.empty.no-pr .bar { margin-top: 8px; gap: 8px; align-items: center; }
+.switch-notice .grow { flex: 1 1 12em; }
+.switch-notice button.reload { border: 1px solid var(--prr-border-strong); }

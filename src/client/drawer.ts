@@ -19,6 +19,8 @@ import { clientAdapter, clientThemeVars } from "./adapter.js";
 import { setContentPrefix } from "./ctx.js";
 import { clearSourceOnly, hunkRendering, recordSourceOnly, renderedOnPage, revealAncestors, sourceOnlyIdentity } from "./rendered.js";
 import { actorLabel } from "./avatar.js";
+import { noPrDetails, renderNoPr, renderSwitchNotice, switchNoticeText } from "./pr-detect-ui.js";
+import type { CheckoutStatus } from "../shared/api.js";
 import { ThreadBubbles } from "./bubbles.js";
 import { ThreadStore } from "./threads.js";
 import { ThreadsPanel } from "./threads-panel.js";
@@ -531,6 +533,8 @@ export class Drawer {
   destroy() {
     if (!this.alive) return;
     this.alive = false;
+    clearInterval(this.checkoutTimer);
+    document.removeEventListener("visibilitychange", this.pollCheckout);
     document.removeEventListener("keydown", this.onKey);
     this.unKeys?.();
     document.removeEventListener("click", this.onPageClick, true);
@@ -1114,6 +1118,8 @@ export class Drawer {
       );
       this.headerEl.append(b);
     }
+    const notice = switchNoticeText(this.checkout, this.drafts.list().length);
+    if (notice) this.headerEl.append(renderSwitchNotice(notice, () => this.switchToCurrent()));
     if (this.tipOn && !localStorage.getItem(HINT_KEY)) {
       // one muted line, retired by ×, or after 3 sessions
       const tip = h("div", "banner tip");
@@ -1284,6 +1290,7 @@ export class Drawer {
       this.updateSubmit();
       void this.composer.headArrived();
       this.bubbles.start();
+      this.startCheckoutWatch();
       void this.threads.load();
       this.setBusy("state", false);
       if (!shown) {
@@ -1293,9 +1300,67 @@ export class Drawer {
     } catch (e) {
       if (!this.alive) return;
       this.setBusy("state", false);
+      const none = noPrDetails(e);
+      if (none) {
+        clearCache();
+        this.state = undefined;
+        this.fresh = false;
+        this.renderHeader();
+        this.panel.root.replaceChildren(renderNoPr(none, () => this.retryDetect()));
+        return;
+      }
       const er = e as ApiError;
       this.renderHeader(`Review API error${er.status ? ` (${er.status})` : ""}: ${er.error ?? String(e)}`);
     }
+  }
+
+  /** Empty state's Retry: detect again (on demand only), then load as usual. A new "no PR" answer re-renders the empty state. */
+  private async retryDetect() {
+    try {
+      await api.redetect();
+    } catch (e) {
+      if (!this.alive) return;
+      const none = noPrDetails(e);
+      if (none) this.panel.root.replaceChildren(renderNoPr(none, () => this.retryDetect()));
+      else this.flash(`Could not look for a PR: ${(e as ApiError).error ?? String(e)}`, "err");
+      return;
+    }
+    await this.load();
+  }
+
+  /** Last known answer of GET /checkout (only meaningful when the branch changed). */
+  private checkout: CheckoutStatus | null = null;
+  private checkoutTimer?: ReturnType<typeof setInterval>;
+  private pollCheckout = async () => {
+    if (!this.alive || !this.state || !this.fresh || isMock() || document.hidden) return;
+    try {
+      const c = await api.checkout();
+      if (!this.alive) return;
+      const before = switchNoticeText(this.checkout, this.drafts.list().length);
+      this.checkout = c;
+      if (switchNoticeText(c, this.drafts.list().length) !== before) this.renderHeader();
+    } catch {
+      /* the server may be restarting; the next tick tries again */
+    }
+  };
+  /** Local-only check every 15 s (the server asks GitHub only after the branch changed, once per change), and when the tab is shown again. */
+  private startCheckoutWatch() {
+    if (this.checkoutTimer || isMock()) return;
+    this.checkoutTimer = setInterval(() => void this.pollCheckout(), 15_000);
+    document.addEventListener("visibilitychange", this.pollCheckout);
+  }
+  /** Notice's Reload: the server re-detects for the new checkout, then the page reloads. Drafts of this PR stay on disk for it. */
+  private async switchToCurrent() {
+    try {
+      await api.redetect();
+    } catch (e) {
+      if (!noPrDetails(e)) {
+        this.flash(`Could not switch: ${(e as ApiError).error ?? String(e)}`, "err");
+        return;
+      }
+    }
+    clearPerPrState();
+    location.reload();
   }
 
   /** Re-highlight current page in the panel after soft navigation. */
