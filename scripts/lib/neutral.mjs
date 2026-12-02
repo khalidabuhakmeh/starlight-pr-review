@@ -11,6 +11,7 @@ export const TERMS = [
   { len: 14, hash: "4abff8ec34b0439101fe76aae50ed0d6ebd6b90df6a60aa641eff4ef3510a3d4" },
   { len: 14, hash: "bf365c2903432d8d341f86ba5d1e213b2b40925c14aef19cbd393fe98a7936cb" },
   { len: 9, hash: "1d75624297c6e9fb0d616334bc6cf2fbe31791a6ffebbd6330fabcf722d6439f" },
+  { len: 24, hash: "8a58ba034bc99da0bc820a4ac1eb345fc9a792166a0257ce24358a34b2ab33f6" },
 ];
 
 const TOKEN = /[a-z0-9]+(?:[-_.][a-z0-9]+)*/g;

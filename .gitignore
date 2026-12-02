@@ -12,3 +12,6 @@ dist/
 # Local sample checkout and settings
 .sandbox/
 .sample.local.json
+
+# Browser-automation snapshots and logs from local tooling
+.playwright-mcp/

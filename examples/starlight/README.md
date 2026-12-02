@@ -8,8 +8,8 @@ and line markers (one long enough for a PR to change only part of it), a PNG and
 It has **no** `starlight-pr-review` wiring on purpose. In CLI mode the package wraps a site's own config at review
 time, so nothing is left behind in a docs repo.
 
-The private repo `owner/sandbox` mirrors this site at its root and holds open test PRs
-for trying reviews against it.
+To try reviews against real pull requests, push a copy of this site to a repository you own, open a few PRs there, and
+run `npm run sample -- <pr> --repo owner/name` from the package root (see CONTRIBUTING.md).
 
 ```sh
 npm install   # from the repository root (this folder is an npm workspace)
