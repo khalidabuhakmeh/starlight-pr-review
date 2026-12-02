@@ -5,6 +5,7 @@
  */
 
 import { clientAdapter } from "./adapter.js";
+import { ANCHOR_FRACTION } from "./spy.js";
 
 export const DIR_KEY = "pr-review:dir";
 export const ON_KEY = "pr-review:on";
@@ -49,10 +50,10 @@ const STILL = ["pr-header", "pr-sidebar-l", "pr-sidebar-r", "pr-drawer"];
 /** The stylesheet: opt-in rule, still chrome, sliding main content, reduced-motion off-switch. */
 export const VT_CSS = [
   "@view-transition{navigation:auto}",
-  "::view-transition-group(root){animation-duration:.12s}",
+  "::view-transition-group(root){animation-duration:.08s}",
   ...STILL.map((n) => `::view-transition-old(${n}){display:none}::view-transition-new(${n}){animation:none}::view-transition-group(${n}){animation:none}`),
-  "::view-transition-old(pr-main){animation:pr-vt-out .14s ease-in both}",
-  "::view-transition-new(pr-main){animation:pr-vt-in .2s ease-out both}",
+  "::view-transition-old(pr-main){animation:pr-vt-out .08s ease-in both}",
+  "::view-transition-new(pr-main){animation:pr-vt-in .12s ease-out both}",
   "@keyframes pr-vt-out{to{opacity:0;transform:translateX(var(--pr-vt-out,0))}}",
   "@keyframes pr-vt-in{from{opacity:0;transform:translateX(var(--pr-vt-in,0))}}",
   "html:active-view-transition-type(forward){--pr-vt-out:-24px;--pr-vt-in:24px}",
@@ -90,6 +91,7 @@ function nameAll(){var a=[],k,e;for(k in SEL){e=document.querySelector(SEL[k]);i
 function clearAll(a){for(var i=0;i<a.length;i++){a[i].style.removeProperty("view-transition-name");if(a[i].getAttribute("style")==="")a[i].removeAttribute("style")}}
 function dir(){try{var d=JSON.parse(S.getItem(${JSON.stringify(DIR_KEY)})||"null");return d&&Date.now()-d.t<15000?d.dir:null}catch(x){return null}}
 function prep(vt){var d=dir();if(d)try{vt.types.add(d)}catch(x){}var a=nameAll(),f=function(){clearAll(a)};vt.finished.then(f,f);var dn=window.__PR_VT_DONE__;if(dn)vt.finished.then(dn,dn)}
+function align(t){var hb=document.querySelector("header.header"),hh=hb?Math.min(200,Math.max(0,hb.getBoundingClientRect().bottom)):0,ay=Math.round(hh+${ANCHOR_FRACTION}*(innerHeight-hh)),r=t.getBoundingClientRect(),off=Math.min(24,Math.max(4,r.height/2)),sp=parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)||0;t.style.setProperty("scroll-margin-top",Math.max(0,ay-off-sp)+"px");t.scrollIntoView({block:"start",behavior:"instant"});t.style.removeProperty("scroll-margin-top");if(t.getAttribute("style")==="")t.removeAttribute("style")}
 function qsa(n,sel){try{return n.querySelectorAll(sel)}catch(x){return n.querySelectorAll(".ec-line")}}
 function early(){try{var g=G&&JSON.parse(G);if(!g||!g.lo)return;var els=document.querySelectorAll("[data-pr-src]"),hit=null,i,e,r,a,b;
 if(g.kind==="image"){var im=document.querySelectorAll("img[data-pr-src]");for(i=0;i<im.length&&!hit;i++){e=im[i];if(e.getAttribute("data-pr-src")!==g.path)continue;r=/^(\\d+)(?:-(\\d+))?$/.exec(e.getAttribute("data-pr-lines")||"");if(!r)continue;a=+r[1];b=r[2]?+r[2]:a;if(a<=g.lo&&g.lo<=b)hit=e}}
@@ -97,7 +99,7 @@ for(i=0;i<els.length&&!hit;i++){e=els[i];if(e.getAttribute("data-pr-src")!==g.pa
 if(g.del?((a<=g.lo&&g.lo<=b&&g.lo>0)||a>=g.lo):(a<=g.hi&&g.lo<=b))hit=e}
 if(!hit)return;var t=hit,cl=hit.getAttribute("data-pr-code-lines");
 if(cl){var m=/^(\\d+)/.exec(hit.getAttribute("data-pr-lines")||""),ls=qsa(hit,CS),off=+cl-ls.length,k,ln;if(m)for(k=0;k<ls.length;k++){ln=+m[1]+1+k+off;if(g.del?ln>=g.lo:(ln>=g.lo&&ln<=g.hi)){t=ls[k];break}}}
-t.scrollIntoView({block:"center",behavior:"instant"});window.__PR_EARLY__=true}catch(x){}}
+align(t);window.__PR_EARLY__=true}catch(x){}}
 function skeleton(){try{if(document.querySelector("pr-review-host")||!document.body)return;
 var L=localStorage,w=parseInt(L.getItem(${JSON.stringify(WIDTH_KEY)}),10);if(!(w>0))w=${SKELETON_DEFAULT_W};w=Math.max(${SKELETON_MIN_W},Math.min(w,Math.round(innerWidth*0.9)));
 var c=L.getItem(${JSON.stringify(COLLAPSED_KEY)}),col=c==="1"||(c===null&&innerWidth<1200),dock=L.getItem(${JSON.stringify(DOCK_KEY)})==="1",px=(col?${SKELETON_RAIL_W}:w)+"px";

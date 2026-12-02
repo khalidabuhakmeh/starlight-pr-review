@@ -199,6 +199,7 @@ export class DiffModal {
     document.removeEventListener("focusin", this.onFocusIn, true);
     document.documentElement.style.overflow = this.prevOverflow;
     this.disposeWidgets();
+    window.clearTimeout(this.slowTimer);
     const cur = this.cur;
     const back = this.opener?.isConnected ? this.opener : cur ? this.d.restoreFocus?.(cur.path, cur.hunkIndex) : null;
     this.opener = undefined;
@@ -319,7 +320,7 @@ export class DiffModal {
     tools.append(wrapBox.label, splitBox.label, h("span", "grow"), h("span", "meta", "j / k: next and previous change"));
 
     const body = (this.body = h("div", "dm-body"));
-    body.append(renderDiffNote("Loading the diff…"));
+    this.showLoading(body, mine);
     dlg.replaceChildren(head, tools, body);
     this.data = undefined;
     this.d.loader.load(file.path).then(
@@ -337,6 +338,26 @@ export class DiffModal {
     if (!this.composing) close.focus();
   }
 
+  /** The frame is already open: say so, with a skeleton where the diff will be. A single polite "Loading diff" only if it takes over a second. */
+  private showLoading(body: HTMLElement, mine: number) {
+    body.setAttribute("aria-busy", "true");
+    const note = h("div", "dm-loading");
+    note.append(h("span", "dm-loading-text", "Loading diff…"));
+    const sk = h("div", "dm-skeleton");
+    sk.setAttribute("aria-hidden", "true");
+    for (const w of [62, 88, 74, 50, 80, 68]) sk.append(Object.assign(h("div", "dm-skel"), { style: `width:${w}%` }));
+    body.replaceChildren(note, sk);
+    window.clearTimeout(this.slowTimer);
+    this.slowTimer = window.setTimeout(() => {
+      if (mine !== this.gen || !this.body?.hasAttribute("aria-busy")) return;
+      const live = h("div", "sr-only");
+      live.setAttribute("role", "status");
+      this.body.append(live);
+      live.textContent = "Loading diff";
+    }, 1000);
+  }
+  private slowTimer = 0;
+
   private toggle(text: string, on: boolean, change: (v: boolean) => void) {
     const label = h("label", "opt dm-toggle");
     const input = h("input");
@@ -353,13 +374,17 @@ export class DiffModal {
     const data = this.data;
     if (!body || !data || mine !== this.gen) return;
     this.disposeWidgets();
+    window.clearTimeout(this.slowTimer);
+    body.removeAttribute("aria-busy");
     const e = data.error as { status?: number; error?: string; details?: { diffUrl?: string } } | undefined;
     if (e) {
-      body.replaceChildren(
-        e.status === 413
-          ? renderDiffNote("This file's diff is too large to show here.", e.details?.diffUrl ? { href: e.details.diffUrl, label: "Open on GitHub" } : undefined)
-          : renderDiffNote(`Couldn't load the diff: ${e.error ?? "unknown error"}`),
-      );
+      if (e.status === 413) {
+        body.replaceChildren(renderDiffNote("This file's diff is too large to show here.", e.details?.diffUrl ? { href: e.details.diffUrl, label: "Open on GitHub" } : undefined));
+        return;
+      }
+      const note = renderDiffNote(`Couldn't load the diff: ${e.error ?? "unknown error"}`);
+      note.append(" ", button("Retry", () => this.render(), "dm-retry"));
+      body.replaceChildren(note);
       return;
     }
     if (!data.hunk) {

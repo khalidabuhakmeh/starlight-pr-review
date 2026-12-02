@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiState } from "../src/shared/api.js";
-import { changeKey, DWELL_MS, KeepVisible, NAV_LOCK_MS, ScrollSpy } from "../src/client/spy.js";
+import { ANCHOR_FRACTION, anchorOffset, anchorY, changeKey, DWELL_MS, KeepVisible, ScrollSpy } from "../src/client/spy.js";
 
-// ---- a controllable IntersectionObserver: the band observer (one threshold 0) and the visibility observer (several thresholds)
+// ---- a controllable IntersectionObserver: three per rebuild, in creation order: the anchor line, the band under it, plain visibility
 class MockIO {
   static all: MockIO[] = [];
   els = new Set<Element>();
@@ -13,18 +13,29 @@ class MockIO {
   observe(e: Element) { this.els.add(e); }
   unobserve(e: Element) { this.els.delete(e); }
   disconnect() { this.els.clear(); }
-  get isBand() { return !Array.isArray(this.opts.threshold); }
 }
 const live = () => MockIO.all.filter((o) => o.els.size);
-const band = () => live().find((o) => o.isBand)!;
-const view = () => live().find((o) => !o.isBand)!;
-const entry = (target: Element, isIntersecting: boolean, top = 0, ratio = isIntersecting ? 1 : 0) => ({ target, isIntersecting, intersectionRatio: ratio, boundingClientRect: { top } }) as unknown as IntersectionObserverEntry;
-const inBand = (...es: Array<[Element, boolean, number?]>) => band().cb(es.map(([e, i, t]) => entry(e, i, t)));
-const seen = (...es: Array<[Element, number]>) => view().cb(es.map(([e, r]) => entry(e, r > 0, 0, r)));
+const spanIO = () => live()[0]!;
+const belowIO = () => live()[1]!;
+const viewIO = () => live()[2]!;
+type E = Partial<{ top: number; bottom: number; height: number; px: number }>;
+const entry = (target: Element, isIntersecting: boolean, o: E = {}) => {
+  const top = o.top ?? 0;
+  const height = o.height ?? 100;
+  return { target, isIntersecting, intersectionRatio: isIntersecting ? 1 : 0, boundingClientRect: { top, bottom: o.bottom ?? top + height, height }, intersectionRect: { height: o.px ?? height } } as unknown as IntersectionObserverEntry;
+};
+/** the block spans the anchor line (or stops) */
+const spans = (el: Element, on = true, height = 400) => spanIO().cb([entry(el, on, { height })]);
+/** the block is in the band under the anchor (or leaves it) */
+const inBelow = (el: Element, on = true, top = 300, px = 100) => belowIO().cb([entry(el, on, { top, px })]);
+/** where a block is in the viewport (position info for "the last one above") */
+const seen = (el: Element, o: E & { on?: boolean }) => viewIO().cb([entry(el, o.on ?? (o.px ?? 1) > 0, o)]);
 
 let t = 0;
 const mkEls = (n: number) => Array.from({ length: n }, (_, i) => Object.assign(document.createElement("p"), { id: `b${i}` }));
 const flush = () => vi.advanceTimersByTime(20);
+const adv = (ms: number) => { t += ms; vi.advanceTimersByTime(ms); };
+const k = (i: number) => changeKey("p.md", i);
 
 beforeEach(() => {
   MockIO.all = [];
@@ -43,89 +54,124 @@ const setup = (n = 3, extra: Partial<ConstructorParameters<typeof ScrollSpy>[0]>
   const els = mkEls(n);
   const picks: Array<string | null> = [];
   let paused = false;
+  const target = new EventTarget();
   const spy = new ScrollSpy({
     blocks: () => els.map((el, i) => ({ key: changeKey("p.md", i), el })),
-    onCurrent: (k) => picks.push(k),
+    onCurrent: (key) => picks.push(key),
     paused: () => paused,
     headerBottom: () => 64,
     now: () => t,
+    scrollEvents: target,
     ...extra,
   });
   spy.rebuild();
-  return { els, picks, spy, pause: (v: boolean) => (paused = v) };
+  return { els, picks, spy, target, pause: (v: boolean) => (paused = v) };
 };
-const adv = (ms: number) => { t += ms; vi.advanceTimersByTime(ms); };
-const k = (i: number) => changeKey("p.md", i);
 
-describe("choosing the current change", () => {
-  it("observes with a band from below the fixed header to about 40% of the viewport", () => {
+describe("the shared reading anchor", () => {
+  it("sits a fixed fraction of the space under the fixed header down the viewport", () => {
+    expect(ANCHOR_FRACTION).toBe(0.22);
+    expect(anchorY(64, 800)).toBe(Math.round(64 + 0.22 * 736));
+    expect(anchorY(0, 1000)).toBe(220);
+  });
+  it("a block's top is placed just above it: a short block keeps half its height below the line", () => {
+    expect(anchorOffset(400)).toBe(24);
+    expect(anchorOffset(20)).toBe(10);
+    expect(anchorOffset(2)).toBe(4);
+  });
+  it("the spy observes a 1px line at that anchor, and the band under it down to ~40% of the viewport", () => {
     setup();
-    expect(band().opts.rootMargin).toBe(`-64px 0px -${innerHeight - Math.round(innerHeight * 0.4)}px 0px`);
+    const ay = anchorY(64, innerHeight);
+    expect(spanIO().opts.rootMargin).toBe(`-${ay}px 0px -${innerHeight - ay - 1}px 0px`);
+    expect(belowIO().opts.rootMargin).toBe(`-${ay + 1}px 0px -${innerHeight - Math.max(ay + 40, Math.round(innerHeight * 0.4))}px 0px`);
   });
-  it("is the topmost changed block in the band", () => {
+});
+
+describe("the current change is the one that spans the anchor", () => {
+  it("a tall block spanning the line wins over short blocks around it", () => {
     const { els, picks } = setup();
-    inBand([els[1]!, true, 300], [els[0]!, true, 120]);
+    inBelow(els[2]!, true, 300);
+    spans(els[0]!, true, 1200);
     flush();
     expect(picks).toEqual([k(0)]);
   });
-  it("with nothing in the band, is the most visible block", () => {
+  it("short blocks: the one on the line, not a neighbour in the band", () => {
     const { els, picks } = setup();
-    seen([els[0]!, 0.2], [els[2]!, 0.9]);
+    spans(els[1]!, true, 30);
+    inBelow(els[2]!, true, 240);
     flush();
-    expect(picks).toEqual([k(2)]);
+    expect(picks).toEqual([k(1)]);
   });
-  it("with nothing in the band the current change keeps its place unless clearly beaten", () => {
+  it("nested blocks both on the line: the innermost (smallest) one", () => {
     const { els, picks } = setup();
-    seen([els[0]!, 0.8]);
+    spans(els[0]!, true, 900);
+    spans(els[1]!, true, 120);
     flush();
-    adv(DWELL_MS + 10);
-    seen([els[0]!, 0.6], [els[1]!, 0.7]); // close: keep
-    flush();
-    expect(picks).toEqual([k(0)]);
-    seen([els[0]!, 0.1], [els[1]!, 0.9]); // clearly beaten
-    flush();
-    adv(DWELL_MS + 10);
-    flush();
-    expect(picks).toEqual([k(0), k(1)]);
+    expect(picks).toEqual([k(1)]);
   });
-  it("a sliver of a block at the edge of the screen is not 'looking at it'", () => {
+  it("in a gap: the nearest block below the anchor within the band", () => {
     const { els, picks } = setup();
-    view().cb([{ ...entry(els[0]!, true, 0, 0.01), intersectionRect: { height: 3 } } as unknown as IntersectionObserverEntry]);
+    inBelow(els[2]!, true, 420);
+    inBelow(els[1]!, true, 260);
+    flush();
+    expect(picks).toEqual([k(1)]);
+  });
+  it("a sliver in the band does not count (48px rule)", () => {
+    const { els, picks } = setup();
+    seen(els[1]!, { px: 10, top: 290, height: 100 });
+    inBelow(els[1]!, true, 290, 10);
     flush();
     expect(picks).toEqual([]);
-    view().cb([{ ...entry(els[0]!, true, 0, 0.01), intersectionRect: { height: 120 } } as unknown as IntersectionObserverEntry]); // a tall block that fills the screen
-    flush();
-    expect(picks).toEqual([k(0)]);
   });
-  it("does not observe at all when there is nothing to watch", () => {
+  it("with nothing on or under the anchor: the last block above it", () => {
+    const { els, picks } = setup();
+    seen(els[0]!, { on: false, top: -900, bottom: -700, px: 0 });
+    seen(els[1]!, { on: false, top: -500, bottom: -200, px: 0 });
+    seen(els[2]!, { on: false, top: 1500, bottom: 1700, px: 0 }); // below the viewport: not "above"
+    flush();
+    expect(picks).toEqual([k(1)]);
+  });
+  it("nothing at all: nothing is current", () => {
+    const { picks } = setup();
+    flush();
+    expect(picks).toEqual([]);
+  });
+  it("does not observe when there is nothing to watch", () => {
     const s = new ScrollSpy({ blocks: () => [], onCurrent: () => {}, paused: () => false });
     s.rebuild();
     expect(live()).toHaveLength(0);
   });
 });
 
-describe("hysteresis", () => {
-  it("two adjacent changes cannot flicker: a switch waits for the dwell time", () => {
+describe("buffers", () => {
+  it("the current change stays current while it still spans the anchor, whatever else shows up", () => {
     const { els, picks } = setup();
-    inBand([els[0]!, true, 100]);
+    spans(els[0]!, true, 1200);
+    flush();
+    adv(400);
+    spans(els[1]!, true, 80); // a neighbour also touches the line (a nested or overlapping block)
+    inBelow(els[2]!, true, 200);
+    flush();
+    adv(400);
+    expect(picks).toEqual([k(0)]);
+  });
+  it("a different change must take over the anchor, and wait out the 250 ms dwell", () => {
+    const { els, picks } = setup();
+    spans(els[0]!, true, 300);
+    flush();
+    spans(els[0]!, false);
+    spans(els[1]!, true, 300); // right away: held
     flush();
     expect(picks).toEqual([k(0)]);
-    // the second enters above (scrolling up) straight away: it must wait out the dwell
-    inBand([els[1]!, true, 50]);
-    flush();
+    adv(DWELL_MS - 30);
     expect(picks).toEqual([k(0)]);
-    adv(DWELL_MS);
+    adv(60);
     expect(picks).toEqual([k(0), k(1)]);
-    // and back again at once: held again
-    inBand([els[1]!, false], [els[0]!, true, 100]);
-    flush();
-    expect(picks).toEqual([k(0), k(1)]);
-    adv(DWELL_MS);
-    expect(picks).toEqual([k(0), k(1), k(0)]);
+    expect(DWELL_MS).toBe(250);
   });
   it("a burst of entries in one frame is evaluated once", () => {
     const { els, picks } = setup();
-    for (let i = 0; i < 10; i++) inBand([els[0]!, true, 100 + i]);
+    for (let i = 0; i < 10; i++) spans(els[0]!, true, 100 + i);
     flush();
     expect(picks).toEqual([k(0)]);
   });
@@ -136,12 +182,12 @@ describe("hidden variants and pausing", () => {
     const els = mkEls(3);
     const spy = new ScrollSpy({ blocks: () => [{ key: k(0), el: els[0]! }, { key: k(2), el: els[2]! }], onCurrent: () => {}, paused: () => false });
     spy.rebuild();
-    expect([...band().els]).toEqual([els[0], els[2]]);
+    expect([...spanIO().els]).toEqual([els[0], els[2]]);
   });
   it("stands still while paused (the diff modal is open) and catches up on resume", () => {
     const { els, picks, pause, spy } = setup();
     pause(true);
-    inBand([els[1]!, true, 100]);
+    spans(els[1]!, true, 300);
     flush();
     expect(picks).toEqual([]);
     pause(false);
@@ -149,43 +195,128 @@ describe("hidden variants and pausing", () => {
     flush();
     expect(picks).toEqual([k(1)]);
   });
-  it("rebuilding after a variant switch drops a current change whose block is gone", () => {
+  it("rebuilding after a variant switch drops a current change (and a pin) whose block is gone", () => {
     const els = mkEls(2);
     let shown = els.slice();
-    const picks: Array<string | null> = [];
-    const spy = new ScrollSpy({ blocks: () => shown.map((el, i) => ({ key: k(i), el })), onCurrent: (x) => picks.push(x), paused: () => false, now: () => t });
+    const spy = new ScrollSpy({ blocks: () => shown.map((el, i) => ({ key: k(i), el })), onCurrent: () => {}, paused: () => false, now: () => t, scrollEvents: new EventTarget() });
     spy.rebuild();
-    inBand([els[1]!, true, 100]);
-    flush();
-    expect(spy.current).toBe(k(1));
+    spy.setCurrent(k(1));
     shown = [els[0]!];
     spy.rebuild();
     expect(spy.current).toBeNull();
+    expect(spy.isPinned).toBe(false);
   });
 });
 
-describe("navigation", () => {
-  it("setCurrent is immediate, then the spy stays out of the way until the scroll settles and carries on from there", () => {
-    const { els, picks, spy } = setup();
+describe("explicit navigation pins its choice", () => {
+  it("setCurrent is immediate and does not repeat itself", () => {
+    const { picks, spy } = setup();
+    spy.setCurrent(k(2));
     spy.setCurrent(k(2));
     expect(picks).toEqual([k(2)]);
-    inBand([els[0]!, true, 100]); // the page is still scrolling past other blocks
-    flush();
-    expect(picks).toEqual([k(2)]);
-    adv(NAV_LOCK_MS);
-    flush();
-    expect(picks).toEqual([k(2), k(0)]); // carried on once settled
+    expect(spy.isPinned).toBe(true);
   });
-  it("setCurrent with the same key does not report it again", () => {
-    const { picks, spy } = setup();
+
+  it("j through four adjacent short changes: the highlight lands on each target and never flips back once settled", () => {
+    const { els, picks, spy } = setup(4);
+    for (let i = 0; i < 4; i++) {
+      spy.setCurrent(k(i));
+      // the smooth scroll: the previous block's tail is still on the line for a while, then the target arrives
+      if (i > 0) spans(els[i - 1]!, true, 40);
+      flush();
+      adv(400);
+      if (i > 0) spans(els[i - 1]!, false);
+      spans(els[i]!, true, 60);
+      flush();
+      adv(1500); // long after settling
+      expect(spy.current).toBe(k(i));
+    }
+    expect(picks).toEqual([k(0), k(1), k(2), k(3)]); // exactly one change per press, no flip
+  });
+
+  it("programmatic and smooth scrolling never unpin", () => {
+    const { els, picks, spy, target } = setup();
     spy.setCurrent(k(1));
-    spy.setCurrent(k(1));
+    target.dispatchEvent(new Event("scroll")); // our own scroll, or the browser's smooth-scroll settling
+    spans(els[0]!, true, 300);
+    flush();
+    adv(2000);
+    expect(spy.isPinned).toBe(true);
     expect(picks).toEqual([k(1)]);
   });
-  it("dispose disconnects the observers", () => {
-    const { spy } = setup();
+
+  it.each([["wheel"], ["touchmove"]])("a %s by the reader resumes the spy", (type) => {
+    const { els, picks, spy, target } = setup();
+    spy.setCurrent(k(1));
+    spans(els[0]!, true, 300);
+    flush();
+    expect(picks).toEqual([k(1)]);
+    target.dispatchEvent(new Event(type));
+    flush();
+    expect(spy.isPinned).toBe(false);
+    expect(picks).toEqual([k(1), k(0)]); // no dwell: the reader moved, the spy follows at once
+  });
+
+  it("a wheel over the drawer itself does not unpin", () => {
+    const { spy, target } = setup();
+    spy.setCurrent(k(1));
+    const e = new Event("wheel");
+    Object.defineProperty(e, "composedPath", { value: () => [document.createElement("pr-review-host")] });
+    target.dispatchEvent(e);
+    expect(spy.isPinned).toBe(true);
+  });
+
+  it("scroll keys outside inputs unpin; typing, j/k and the drawer's own keys do not", () => {
+    const { spy, target } = setup();
+    const key = (k: string, el?: Element) => {
+      const e = new KeyboardEvent("keydown", { key: k, bubbles: true, composed: true });
+      Object.defineProperty(e, "composedPath", { value: () => (el ? [el] : [document.body]) });
+      target.dispatchEvent(e);
+    };
+    const pin = () => spy.setCurrent(k(1));
+    pin(); key("j"); key("k"); expect(spy.isPinned).toBe(true);
+    key("ArrowDown", document.createElement("textarea")); expect(spy.isPinned).toBe(true);
+    key("PageDown", document.createElement("pr-review-host")); expect(spy.isPinned).toBe(true);
+    key("a"); expect(spy.isPinned).toBe(true);
+    for (const x of ["PageDown", "PageUp", "Home", "End", "ArrowDown", "ArrowUp", " "]) {
+      pin();
+      expect(spy.isPinned).toBe(true);
+      key(x);
+      expect(spy.isPinned, x).toBe(false);
+    }
+  });
+
+  it("a press on the page's scrollbar unpins; a press elsewhere does not", () => {
+    const { spy, target } = setup();
+    spy.setCurrent(k(0));
+    const down = (el: Element) => { const e = new Event("pointerdown"); Object.defineProperty(e, "target", { value: el }); target.dispatchEvent(e); };
+    down(document.body);
+    expect(spy.isPinned).toBe(true);
+    down(document.documentElement);
+    expect(spy.isPinned).toBe(false);
+  });
+
+  it("the pinned block leaving the viewport unpins, but only after it has been seen (the smooth scroll toward it starts off-screen)", () => {
+    const { els, picks, spy } = setup();
+    spy.setCurrent(k(1));
+    seen(els[1]!, { on: false, px: 0, top: 2000, bottom: 2200 }); // not there yet: the scroll is under way
+    expect(spy.isPinned).toBe(true);
+    seen(els[1]!, { px: 200, top: 100 });
+    expect(spy.isPinned).toBe(true);
+    spans(els[0]!, true, 300);
+    seen(els[1]!, { on: false, px: 0, top: -400, bottom: -200 }); // the reader scrolled it away
+    flush();
+    expect(spy.isPinned).toBe(false);
+    expect(picks).toEqual([k(1), k(0)]);
+  });
+
+  it("dispose disconnects the observers and the listeners", () => {
+    const { spy, target, els } = setup();
     spy.dispose();
     expect(live()).toHaveLength(0);
+    spy.setCurrent(k(1));
+    target.dispatchEvent(new Event("wheel"));
+    expect(els).toHaveLength(3);
   });
 });
 

@@ -145,8 +145,10 @@ describe("POST /viewed guards against a PR head newer than the hunk index", () =
     let s = await state();
     expect(s.drift.indexStale).toBeUndefined();
     heads.local = LOCAL; // local drift is not index staleness
+    await deps.drift.check(); // /state serves the last status; the poller or a write would have refreshed it
     expect((await state()).drift.indexStale).toBeUndefined();
     heads.pr = NEW;
+    await deps.drift.check();
     s = await state();
     expect(s.drift).toMatchObject({ ok: false, prHead: NEW, indexStale: true, indexedHead: OLD });
   });

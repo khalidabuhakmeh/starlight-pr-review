@@ -12,6 +12,7 @@ vi.mock("../src/client/api.js", () => ({
 }));
 const { Drawer } = await import("../src/client/drawer.js");
 const { installClientAdapter } = await import("../src/client/adapter.js");
+const { anchorOffset, anchorY } = await import("../src/client/spy.js");
 
 const P = "src/content/docs/x/page.mdx";
 const state = (): ApiState =>
@@ -23,6 +24,8 @@ const state = (): ApiState =>
   }) as unknown as ApiState;
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); };
 let drawer: InstanceType<typeof Drawer> | undefined;
+// where the reading anchor puts a (zero-height) block's top in jsdom: the anchor line less the minimum offset
+const ANCHOR_TOP = anchorY(0, innerHeight) - anchorOffset(0);
 const instantScrolls = () => (Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[0]?.behavior === "instant").length;
 
 /** A code block of 4 source lines rendered as 3 (".cl"); the closure adapter's offset is total - rendered + extra. */
@@ -33,7 +36,7 @@ const mount = async (opts: { extra: number; delta: number; early: boolean }) => 
   installClientAdapter({ codeLineSelector: ".cl", codeLineOffset: (total: number, rendered: number) => total - rendered + extra });
   // where the line is on screen after the head script's early scroll: `delta` px away from the centre
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const top = this.id === "l1" ? innerHeight / 2 + opts.delta : 0;
+    const top = this.id === "l1" ? ANCHOR_TOP + opts.delta : 0;
     return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON() {} } as DOMRect;
   });
   (window as any).__PR_EARLY__ = opts.early;
@@ -82,16 +85,17 @@ describe("Drawer.runGoto corrects the head script's approximate position", () =>
     await mount({ extra: 2, delta: 600, early: true });
     expect(scrollBy).not.toHaveBeenCalled();
   });
-  it("without an early scroll the drawer does the one scroll itself", async () => {
+  it("without an early scroll the drawer does the one scroll itself, aligned to the anchor", async () => {
     await mount({ extra: 2, delta: 60, early: false });
     expect(scrollBy).not.toHaveBeenCalled();
     expect(instantScrolls()).toBe(1);
+    expect((Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>).mock.calls.find((c) => c[0]?.behavior === "instant")![0]).toEqual({ block: "start", behavior: "instant" });
   });
-  it("a non-code target keeps the wider 100px threshold", async () => {
+  it("any target uses the same 24px threshold, now that every placement shares the anchor", async () => {
     history.replaceState(null, "", "/x/page/");
     document.body.innerHTML = `<p id="para" data-pr-src="${P}" data-pr-lines="25-25">x</p>`;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const top = this.id === "para" ? innerHeight / 2 + 60 : 0;
+      const top = this.id === "para" ? ANCHOR_TOP + 30 : 0;
       return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON() {} } as DOMRect;
     });
     (window as any).__PR_EARLY__ = true;
@@ -103,6 +107,6 @@ describe("Drawer.runGoto corrects the head script's approximate position", () =>
     document.body.append(drawer.host);
     void drawer.load();
     await flush();
-    expect(scrollBy).not.toHaveBeenCalled(); // 60px < 100px for a paragraph
+    expect(scrollBy).toHaveBeenCalledWith({ top: 30, behavior: "instant" }); // 30px > 24px
   });
 });

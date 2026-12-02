@@ -494,7 +494,9 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
 
   async function buildState(): Promise<ApiState> {
     const d = await deps();
-    const drift = await d.drift.check();
+    // reads never wait on GitHub for the head: the last status (at most 30 s old) is served, a stale one is refreshed in the background.
+    // Every write re-checks the heads itself, synchronously (assertCanCreate / freshHead / check), so this cannot let a write through.
+    const drift = await d.drift.cached();
     if (drift.prHead && !sameSha(drift.prHead, d.pr.headRefOid)) {
       drift.indexStale = true;
       drift.indexedHead = d.pr.headRefOid;

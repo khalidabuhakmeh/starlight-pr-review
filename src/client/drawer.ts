@@ -4,7 +4,7 @@ import { api, bootstrap, isMock, type ApiError } from "./api.js";
 import { button, icon, iconButton } from "./dom.js";
 import { defaultBlobApi, openImageDiff, type BlobPreviewDeps, type ImageDiffHandle } from "./blob-preview.js";
 import type { ApiFile, ApiHunk, ApiState } from "../shared/api.js";
-import { Anchor, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, findTarget, type Target } from "./nav.js";
+import { Anchor, GOTO_KEY, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, findTarget, type Target } from "./nav.js";
 import { ChangeBar } from "./changebar.js";
 import { installShortcuts, type Shortcut } from "./keys.js";
 import { targetFromElement, type GutterTarget } from "./gutter.js";
@@ -26,7 +26,7 @@ import { remoteHeadings } from "./nav.js";
 import { Panel } from "./panel.js";
 import { DiffModal } from "./diff-modal.js";
 import { describeLines } from "./hunk-lines.js";
-import { changeKey, KeepVisible, ScrollSpy, type SpyBlock } from "./spy.js";
+import { alignToAnchor, anchorOffset, anchorY, changeKey, KeepVisible, ScrollSpy, siteHeaderBottom, type SpyBlock } from "./spy.js";
 import { Composer } from "./composer.js";
 import { DraftList } from "./draft-list.js";
 import { DraftStore } from "./drafts.js";
@@ -43,6 +43,8 @@ const HINT_COUNTED_KEY = "pr-review:hint-counted";
 /** The tip is retired after this many sessions even when never dismissed. */
 export const HINT_MAX_SESSIONS = 3;
 const MIN_W = 280;
+/** The most the highlight waits for the page transition to finish. */
+const VT_SETTLE_MS = 120;
 const RAIL_W = 34;
 const DOCK_STYLE_ID = "pr-review-dock-style";
 /** Page-side rules (outside the shadow root) that make room for the docked panel: the page's own width shrinks, and fixed bars stop short of it. */
@@ -124,6 +126,11 @@ export class Drawer {
   private panel = new Panel({
     onChange: (t, ref) => this.onChangeNav(t, ref?.hunk, ref?.file),
     openDiff: (path, idx, opener) => this.diffModal.open(path, idx, opener),
+    prefetchDiff: (path) => this.prefetchDiff(path),
+    onNavStart: (path, idx) => {
+      this.setBusy("nav", true);
+      this.panel.setPendingChange(path, idx);
+    },
     alive: () => this.alive,
     viewed: this.viewed,
     writable: () => this.writeBlock() === null,
@@ -149,9 +156,26 @@ export class Drawer {
     blocks: () => this.spyBlocks(),
     onCurrent: (key) => this.markCurrentChange(key),
     paused: () => this.diffModal.isOpen,
-    headerBottom: () => Math.min(200, Math.max(0, document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0)),
+    headerBottom: siteHeaderBottom,
   });
   private keep?: KeepVisible;
+  /** Why the drawer is busy (a navigation is landing, the state is being refreshed); a thin indeterminate line shows while any is set. */
+  private busy = new Set<string>();
+  private busyLine = h("div", "busyline");
+  private setBusy(why: string, on: boolean) {
+    if (on) this.busy.add(why);
+    else this.busy.delete(why);
+    const b = this.busy.size > 0;
+    this.busyLine.toggleAttribute("data-busy", b);
+    this.aside.setAttribute("aria-busy", String(b));
+  }
+  /** Diffs asked for ahead of time (a navigation landing, a row under the pointer): deduplicated by the loader, and bounded here. */
+  private prefetched = new Set<string>();
+  private prefetchDiff(path: string) {
+    if (this.prefetched.has(path) || this.prefetched.size >= 8 || !this.alive) return;
+    this.prefetched.add(path);
+    this.diffLoader.load(path).catch(() => this.prefetched.delete(path));
+  }
   private syncEl = h("span", "badge sync", "Syncing…");
   private bar = new ChangeBar(this.layer, () => this.visibleRight());
   private includeViewed = sessionStorage.getItem("pr-review:incl-viewed") === "1";
@@ -316,7 +340,8 @@ export class Drawer {
     this.stopVariantWatch = clientAdapter().observeVariantChanges(this.onVersion);
     this.liveEl.setAttribute("aria-live", "polite");
     this.liveEl.setAttribute("aria-atomic", "true");
-    this.aside.append(resize, rail, full, this.liveEl);
+    this.busyLine.setAttribute("aria-hidden", "true");
+    this.aside.append(this.busyLine, resize, rail, full, this.liveEl);
     this.shadow.append(style, this.layer, this.aside);
     this.bodyEl.append(this.panel.root, this.threadsPanel.root);
     this.threads.subscribe(() => this.bubbles.rebuild());
@@ -328,6 +353,8 @@ export class Drawer {
     this.setDocked(this.docked, false);
     this.wire(resize);
     this.renderHeader();
+    if (sessionStorage.getItem(GOTO_KEY)) this.setBusy("nav", true); // a change navigation is landing on this page
+    this.setBusy("state", !isMock());
   }
 
   private listScroll = 0;
@@ -1126,6 +1153,7 @@ export class Drawer {
     if (moved) {
       if (this.composer.isOpen) this.composer.headMoved(); // keep the reviewer's text; Save waits for the new index
       this.diffLoader.invalidate();
+      this.prefetched.clear();
       clearSourceOnly(); // what the old head's pages showed says nothing about the new one
     }
     this.lastIdentity = head;
@@ -1134,6 +1162,14 @@ export class Drawer {
 
   /** Consume a pending cross-page change navigation: wait for the view transition, then fine-tune and highlight. */
   private async runGoto() {
+    try {
+      await this.runGotoCore();
+    } finally {
+      this.setBusy("nav", false);
+      this.panel.setPendingChange(null);
+    }
+  }
+  private async runGotoCore() {
     const s = this.state;
     const g = takeGoto();
     if (!s || !g) return;
@@ -1142,8 +1178,16 @@ export class Drawer {
     const target = hk ?? (g.lo ? { newStart: g.lo, newEnd: g.hi ?? g.lo, removed: [] } : undefined);
     if (!target) return;
     const path = g.path;
+    if (hk) this.panel.setPendingChange(path, hk.index);
+    // A change the page cannot show is a diff: ask for it now, and open the modal at once. It lives in the drawer's own (still) layer, so
+    // the page transition does not matter to it. Nothing here waits for the fresh /state: the cached one is enough to act on.
+    if (hk && s.files.find((x) => x.path === path) && (hk.region === "frontmatter" || !renderedOnPage(document, path, hk))) {
+      this.prefetchDiff(path);
+      return this.openDiff(path, hk.index);
+    }
     // Wait for the reveal (or its absence): until then the head script owns the scroll position.
-    await ((window as any).__PR_VT__ ?? Promise.resolve());
+    // (the slide is cosmetic: do not sit through all of it, the highlight can appear once it has all but settled)
+    await Promise.race([(window as any).__PR_VT__ ?? Promise.resolve(), new Promise((r) => setTimeout(r, VT_SETTLE_MS))]);
     if (!this.alive) return;
     const t = findGotoTarget(document, g, target);
     if (hk && s.files.find((x) => x.path === path) && (hk.region === "frontmatter" || !renderedOnPage(document, path, hk))) return this.openDiff(path, hk.index);
@@ -1152,14 +1196,13 @@ export class Drawer {
     const before = scrollY;
     const early = !!(window as any).__PR_EARLY__;
     const r = el.getBoundingClientRect();
-    const delta = r.top + r.height / 2 - innerHeight / 2;
+    // the same geometry the scroll-spy reads: the block's top just above the reading anchor
+    const delta = r.top - (anchorY() - anchorOffset(r.height));
     if (!early) {
       // nothing positioned the page (no view-transition support, or the target was not parsed at reveal): this is the one scroll
-      el.scrollIntoView({ block: "center", behavior: "instant" });
-    } else if (Math.abs(delta) > (t.lines.length ? 24 : 100) && Math.abs(delta) <= 400) {
-      // (a code line is placed by the head script with the default offset rule only; the loaded adapter's exact rule corrects it here)
-      // bounded fine adjustment, never a second full scroll. Up to ~100px of offset is expected: scrollIntoView centres below the
-      // site's sticky header (scroll-padding), and nudging that after the reveal would be a visible move.
+      alignToAnchor(el, "instant");
+    } else if (Math.abs(delta) > 24 && Math.abs(delta) <= 400) {
+      // the head script placed it with the default code-line rule; the loaded adapter's exact rule corrects it here, by a bounded amount
       scrollBy({ top: delta, behavior: "instant" as ScrollBehavior });
     }
     (window as any).__PR_METRICS__ = { adjustPx: Math.abs(scrollY - before), early, driftPx: Math.round(delta) };
@@ -1192,9 +1235,13 @@ export class Drawer {
       void this.runGoto();
     }
     try {
+      // status and state are asked for together (the state is only used once the status says the API is on)
+      const stateP = api.state();
+      stateP.catch(() => {});
       const st = await api.status();
       if (!this.alive) return;
       if (!st.enabled) {
+        this.setBusy("state", false);
         clearCache();
         this.state = undefined;
         this.fresh = false;
@@ -1208,7 +1255,7 @@ export class Drawer {
         return;
       }
       // 2. revalidate in the background
-      const fresh = await api.state();
+      const fresh = await stateP;
       if (!this.alive) return;
       const was = entry?.identity;
       const now = identityOf(fresh);
@@ -1238,12 +1285,14 @@ export class Drawer {
       void this.composer.headArrived();
       this.bubbles.start();
       void this.threads.load();
+      this.setBusy("state", false);
       if (!shown) {
         this.gutter.start();
         void this.runGoto();
       }
     } catch (e) {
       if (!this.alive) return;
+      this.setBusy("state", false);
       const er = e as ApiError;
       this.renderHeader(`Review API error${er.status ? ` (${er.status})` : ""}: ${er.error ?? String(e)}`);
     }
