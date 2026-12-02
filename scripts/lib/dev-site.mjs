@@ -15,7 +15,7 @@ const freePort = () => new Promise((res, rej) => {
 });
 
 /** Starts the site (path relative to the repo root). Returns { get, log, stop }. */
-export async function startSite(siteRel) {
+export async function startSite(siteRel, opts = {}) {
   const site = path.join(root, siteRel);
   const CFG = "astro.smoke.config.mjs";
   const cfgPath = path.join(site, CFG);
@@ -27,7 +27,7 @@ export default { ...base, integrations: [prReview(), ...(base.integrations ?? []
   const posix = process.platform !== "win32";
   const port = await freePort();
   const astroCli = path.join(root, "node_modules", "astro", "bin", "astro.mjs");
-  const child = spawn(process.execPath, [astroCli, "dev", "--config", CFG, "--port", String(port), "--host", "127.0.0.1", "--ignore-lock"], {
+  const child = spawn(process.execPath, [astroCli, "dev", "--config", CFG, "--port", String(port), "--host", "127.0.0.1", "--ignore-lock", ...(opts.verbose ? ["--verbose"] : [])], {
     cwd: site, shell: false, detached: posix, stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, PR_REVIEW_DRY_RUN: "1", NO_COLOR: "1" },
   });
@@ -50,7 +50,11 @@ export default { ...base, integrations: [prReview(), ...(base.integrations ?? []
       }
     }
   };
+  let stopped = false;
   const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    live.delete(stop);
     try {
       if (child.pid && child.exitCode === null) {
         if (posix) process.kill(-child.pid, "SIGTERM");
@@ -59,6 +63,7 @@ export default { ...base, integrations: [prReview(), ...(base.integrations ?? []
     } catch { try { child.kill(); } catch { /* gone */ } }
     fs.rmSync(cfgPath, { force: true });
   };
+  live.add(stop);
   return { get, stop, state };
 }
 
@@ -91,6 +96,24 @@ export function extractTags(html) {
   return out;
 }
 
-/** Log lines that look like warnings or errors, minus two known benign notices: Starlight's optional i18n collection, and the plugin's "gh not logged in" (the smoke runs without GitHub; whether it logs depends on timing). */
+const BAD_LOG = /\[(warn|error)\]|\berror\b|\bwarn(ing)?\b|"level":"(warn|error)"/i;
+// The only two permitted notices, each matched as a whole line. The smoke runs without GitHub, and whether the
+// plugin logs the second one depends on timing; the first is Starlight's optional i18n collection.
+const ALLOWED_LOG = [
+  /^\{"message":"The collection \\"i18n\\" does not exist or is empty\. Please check your content config file for errors\.","label":"content","level":"warn"\}$/,
+  /^(?:\d\d:\d\d:\d\d )?\[ERROR\] \[pr-review\] GitHub CLI is not logged in to github\.com\. Install the GitHub CLI \(https:\/\/cli\.github\.com\) and run `gh auth login`$/,
+];
+/** Log lines that look like warnings or errors and are not one of the two allowed notices (whole-line match). */
 export const badLogLines = (log) =>
-  log.split("\n").filter((l) => /\[(warn|error)\]|\berror\b|\bwarn(ing)?\b|"level":"(warn|error)"/i.test(l) && !/GitHub CLI is not logged in/.test(l) && !/collection \\?"i18n\\?" does not exist/.test(l));
+  log.split("\n").map((l) => l.trim()).filter((l) => BAD_LOG.test(l) && !ALLOWED_LOG.some((re) => re.test(l)));
+
+// Stop every running dev server (each is its own process group) when interrupted. Idempotent; exits non-zero.
+const live = new Set();
+let signalled = false;
+const onSignal = (sig) => {
+  if (signalled) return;
+  signalled = true;
+  for (const stop of [...live]) stop();
+  process.exit(sig === "SIGINT" ? 130 : sig === "SIGTERM" ? 143 : 129);
+};
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => onSignal(sig));
