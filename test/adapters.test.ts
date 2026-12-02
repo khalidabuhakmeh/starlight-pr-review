@@ -11,6 +11,7 @@ import {
   sidebarLabelForFolder,
   tabPanelVariantLabel,
   themeVars,
+  STARLIGHT_FONT,
 } from "../src/adapters/defaults.js";
 import site, { theme as fallbackTheme } from "virtual:starlight-pr-review/client-adapter";
 import { clientAdapter, clientThemeVars, installClientAdapter } from "../src/client/adapter.js";
@@ -85,15 +86,33 @@ describe("default: code lines", () => {
 
 describe("default: theme", () => {
   it("accent and font follow Starlight", () => {
-    expect(defaultTheme).toEqual({ accent: "var(--sl-color-accent)", font: "var(--sl-font)" });
-    expect(themeVars(undefined)).toEqual({ "--prr-accent": "var(--sl-color-accent)", "--prr-font": "var(--sl-font)" });
-    expect(clientThemeVars()).toEqual(themeVars(undefined));
+    expect(defaultTheme).toEqual({ accent: "var(--sl-color-accent)", font: STARLIGHT_FONT });
+    // Defaults live in the drawer stylesheet; nothing is set inline unless the site overrides it.
+    expect(themeVars(undefined)).toEqual({});
+    expect(clientThemeVars()).toEqual({});
   });
   it("an adapter theme overrides per token and reaches the page", () => {
-    expect(themeVars({ accent: "hotpink" })).toEqual({ "--prr-accent": "hotpink", "--prr-font": "var(--sl-font)" });
+    expect(themeVars({ accent: "hotpink" })).toEqual({ "--prr-site-accent": "hotpink" });
     installClientAdapter({}, { font: "Georgia" });
-    expect(clientThemeVars()).toEqual({ "--prr-accent": "var(--sl-color-accent)", "--prr-font": "Georgia" });
+    // Overrides go on the host as --prr-site-*; the stylesheet falls back to Starlight's font if they are invalid or missing.
+    expect(clientThemeVars()).toEqual({ "--prr-site-font": "Georgia" });
     installClientAdapter();
+  });
+});
+
+describe("fonts never fall back to the browser serif", () => {
+  it("never references --sl-font or --sl-font-mono without a fallback, and the drawer host sets its font family", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const dir = join(process.cwd(), "src", "client");
+    const files = readdirSync(dir).filter((f) => /\.(ts|css)$/.test(f));
+    const sources = [...files.map((f) => [f, readFileSync(join(dir, f), "utf8")] as const), ["defaults.ts", readFileSync(join(process.cwd(), "src", "adapters", "defaults.ts"), "utf8")] as const];
+    for (const [f, src] of sources) expect(src, f).not.toMatch(/var\(--sl-font(-mono)?\)/);
+    const css = readFileSync(join(dir, "styles.css"), "utf8");
+    const host = css.slice(css.indexOf(":host {"), css.indexOf("}", css.indexOf(":host {")));
+    expect(host).toMatch(/font:\s*13px\/1\.4\s*var\(--prr-font\)/);
+    expect(host).toMatch(/--prr-font: var\(--prr-site-font, var\(--sl-font, var\(--sl-font-system,[^;]*\)\)\), var\(--sl-font-system,/);
+    expect(host).toMatch(/--prr-accent: var\(--prr-site-accent, var\(--sl-color-accent/);
   });
 });
 
@@ -157,7 +176,7 @@ describe("adapter overrides", () => {
   });
   it("theme and client path are carried", () => {
     const r = resolveServerAdapter({ theme: { accent: "red" }, client: "./pr-review.client.ts" });
-    expect(r.theme).toEqual({ accent: "red", font: "var(--sl-font)" });
+    expect(r.theme).toEqual({ accent: "red", font: STARLIGHT_FONT });
     expect(r.client).toBe("./pr-review.client.ts");
   });
 });

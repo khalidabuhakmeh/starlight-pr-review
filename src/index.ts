@@ -125,7 +125,8 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
               {
                 name: "starlight-pr-review:client-adapter",
                 resolveId: (id: string) => (id === CLIENT_ADAPTER_ID ? resolvedId : undefined),
-                load: (id: string) => (id === resolvedId ? clientAdapterModuleSource(clientPath, resolved.theme) : undefined),
+                // Only the site's explicit theme goes to the page; the drawer stylesheet carries the defaults.
+                load: (id: string) => (id === resolvedId ? clientAdapterModuleSource(clientPath, options.adapter?.theme ?? {}) : undefined),
               },
             ],
           },

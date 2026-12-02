@@ -12,18 +12,33 @@ import type {
 
 // ---------------------------------------------------------------- theme
 
-/** Default theme: Starlight's accent colour and font. */
+/**
+ * Starlight's font stacks, resolved the way Starlight resolves them for the page: `--sl-font` / `--sl-font-mono`
+ * are optional site overrides (unset on a stock site) layered over its system stacks. Never reference `--sl-font`
+ * without a fallback: the drawer host uses `all: initial`, so an unresolved font falls back to the browser's serif.
+ */
+export const SYSTEM_FONT = "var(--sl-font-system, ui-sans-serif, system-ui, sans-serif)";
+export const SYSTEM_MONO = "var(--sl-font-system-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace)";
+export const STARLIGHT_FONT = `var(--sl-font, ${SYSTEM_FONT}), ${SYSTEM_FONT}`;
+export const STARLIGHT_MONO = `var(--sl-font-mono, ${SYSTEM_MONO}), ${SYSTEM_MONO}`;
+
+/** Default theme: Starlight's accent colour and font. These are the drawer stylesheet's own defaults. */
 export const defaultTheme: Required<PrReviewTheme> = {
   accent: "var(--sl-color-accent)",
-  font: "var(--sl-font)",
+  font: STARLIGHT_FONT,
 };
 
-/** The theme as CSS custom properties of the drawer host. */
-export function themeVars(theme: PrReviewTheme | undefined): Record<"--prr-accent" | "--prr-font", string> {
-  return {
-    "--prr-accent": theme?.accent ?? defaultTheme.accent,
-    "--prr-font": theme?.font ?? defaultTheme.font,
-  };
+/**
+ * Site theme overrides as CSS custom properties of the drawer host: only explicit values, as `--prr-site-*`.
+ * The drawer stylesheet reads them through `var(--prr-site-*, <Starlight default>)` and always ends the font list
+ * with the system stack, so an invalid value (e.g. an unset variable) or a missing font falls back to Starlight's
+ * font and accent instead of the browser defaults.
+ */
+export function themeVars(theme: PrReviewTheme | undefined): Partial<Record<"--prr-site-accent" | "--prr-site-font", string>> {
+  const vars: Partial<Record<"--prr-site-accent" | "--prr-site-font", string>> = {};
+  if (theme?.accent?.trim()) vars["--prr-site-accent"] = theme.accent.trim();
+  if (theme?.font?.trim()) vars["--prr-site-font"] = theme.font.trim();
+  return vars;
 }
 
 // ---------------------------------------------------------------- section labels
