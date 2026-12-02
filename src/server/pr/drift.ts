@@ -7,8 +7,13 @@ export interface DriftOptions {
   getLocalHead: () => Promise<string | null>;
   getPrHead: () => Promise<string | null>;
   intervalMs?: number;
+  /** How old a status may be before a read path (GET /state) starts a background re-check. Default 30 000 ms. Writes never use this: they re-check synchronously. */
+  maxAgeMs?: number;
   now?: () => Date;
 }
+
+/** Default age up to which the last drift status is good enough for reads. */
+export const DEFAULT_STATUS_MAX_AGE_MS = 30_000;
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -19,6 +24,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export class DriftGuard {
   private last: DriftStatus = { ok: false, localHead: null, prHead: null, checkedAt: null, error: "not checked yet" };
   private timer?: ReturnType<typeof setInterval>;
+  private inflight?: Promise<DriftStatus>;
   constructor(private o: DriftOptions) {}
 
   status(): DriftStatus {
@@ -46,6 +52,30 @@ export class DriftGuard {
     return this.status();
   }
 
+  /** One shared background check: concurrent callers wait for the same GitHub call. Only read paths and the poller use it; writes call check() themselves. */
+  refresh(): Promise<DriftStatus> {
+    return (this.inflight ??= this.check().finally(() => (this.inflight = undefined)));
+  }
+
+  /** Milliseconds since the last completed check, or Infinity before the first one. */
+  ageMs(): number {
+    const at = this.last.checkedAt ? Date.parse(this.last.checkedAt) : NaN;
+    return Number.isNaN(at) ? Infinity : Math.max(0, (this.o.now?.() ?? new Date()).getTime() - at);
+  }
+
+  /**
+   * For reads (GET /state): the last status when it is younger than `maxAgeMs`; a stale one is returned as it is while ONE background check
+   * (shared by concurrent callers) refreshes it; only the very first call, with no status yet, waits for a check. Writes must not use this:
+   * they re-check the heads themselves, synchronously, at write time.
+   */
+  async cached(maxAgeMs: number = this.o.maxAgeMs ?? DEFAULT_STATUS_MAX_AGE_MS): Promise<DriftStatus> {
+    if (this.ageMs() <= maxAgeMs) return this.status();
+    const p = this.refresh();
+    if (this.last.checkedAt === null) return p; // nothing to show yet: wait for the first answer (the startup check is shared)
+    void p.catch(() => {});
+    return this.status();
+  }
+
   /** Call on every new-draft request. Refreshes, then throws 409 on mismatch or when the draft targets another commit. */
   async assertCanCreate(draftCommitSha?: string): Promise<DriftStatus> {
     const s = await this.check();
@@ -60,9 +90,9 @@ export class DriftGuard {
 
   /** Check now and every `intervalMs` (default 60 s). The timer never keeps the process alive. */
   start(): void {
-    void this.check();
+    void this.refresh();
     this.stop();
-    this.timer = setInterval(() => void this.check(), this.o.intervalMs ?? 60_000);
+    this.timer = setInterval(() => void this.refresh(), this.o.intervalMs ?? 60_000);
     this.timer.unref?.();
   }
   stop(): void {
@@ -71,10 +101,11 @@ export class DriftGuard {
   }
 }
 
-export function createDriftGuard(o: { root: string; repo: RepoRef; pr: number; transport: Transport; run?: typeof realRun; intervalMs?: number }): DriftGuard {
+export function createDriftGuard(o: { root: string; repo: RepoRef; pr: number; transport: Transport; run?: typeof realRun; intervalMs?: number; maxAgeMs?: number }): DriftGuard {
   const run = o.run ?? realRun;
   return new DriftGuard({
     intervalMs: o.intervalMs,
+    maxAgeMs: o.maxAgeMs,
     getLocalHead: async () => {
       const r = await run("git", ["rev-parse", "HEAD"], { cwd: o.root });
       return r.code === 0 ? r.stdout.trim() || null : null;

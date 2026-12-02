@@ -240,6 +240,20 @@ describe("review API", () => {
       expect(deps.store.read().drafts).toEqual([]);
     });
 
+    it("GET /state serves the cached drift status without a GitHub call, but a write still checks the head at once (409)", async () => {
+      expect((await fake.call("GET /state")).body.drift.ok).toBe(true); // first read: fills the status
+      const calls = vi.spyOn(deps.drift, "check");
+      prHead = "b".repeat(40); // the PR moved on GitHub; the cached status is still fresh
+      const st = await fake.call("GET /state");
+      expect(st.body.drift.ok).toBe(true); // served from the cache
+      expect(calls).not.toHaveBeenCalled(); // a read never starts a synchronous GitHub check
+      const r = await create({});
+      expect(r.status).toBe(409); // the write re-checked synchronously
+      expect(r.body.details).toMatchObject({ ok: false, prHead });
+      expect(calls).toHaveBeenCalled();
+      expect(client.addThread).not.toHaveBeenCalled();
+    });
+
     it("a draft commit that is not the PR head is rejected with 409 (stale headRefOid)", async () => {
       // local == PR head, but the server's loaded headRefOid is stale
       deps.pr = { ...deps.pr, headRefOid: "c".repeat(40) };
