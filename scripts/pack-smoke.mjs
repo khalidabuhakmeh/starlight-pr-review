@@ -32,7 +32,8 @@ const portFree = (port) => new Promise((res) => {
 });
 const pickPort = async () => { for (const p of PORTS) if (await portFree(p)) return p; return fail(`none of ports ${PORTS.join(",")} is free`); };
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pack-smoke-"));
+// Long-form path: os.tmpdir() can be an 8.3 short path on Windows (RUNNER~1), which makes Astro skip injected page scripts.
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pack-smoke-")));
 const cleanups = [];
 let child;
 const posix = !win;

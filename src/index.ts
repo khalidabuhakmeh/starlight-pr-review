@@ -114,6 +114,24 @@ export function computeContentPrefix(srcDir: string, root: string, gitRoot?: str
   return rel ? `${rel}/` : "";
 }
 
+/**
+ * On Windows, a project reached through an 8.3 short path (`C:\\Users\\RUNNER~1\\...`) differs from the long path Astro
+ * resolves for Starlight's page route, so Astro does not recognise the route and skips injected page scripts (no review UI).
+ * Returns a warning when `root` is such a path, else undefined. `native` is injectable for tests.
+ */
+export function shortPathWarning(root: string, platform: string = process.platform, native: (p: string) => string = realpathSync.native): string | undefined {
+  if (platform !== "win32") return undefined;
+  let long: string;
+  try {
+    long = native(root);
+  } catch {
+    return undefined;
+  }
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (norm(long) === norm(root)) return undefined;
+  return `the project path ${root} is a Windows 8.3 short path; Astro will not inject the review UI. Run from the long path: ${long}`;
+}
+
 /** Vite wants forward slashes in absolute import specifiers (`C:/x/y.ts`); a no-op on POSIX. */
 export function viteFsPath(p: string): string {
   return p.replace(/\\/g, "/");
@@ -178,6 +196,8 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         active = true;
 
         logger.info("PR review integration active (dev only)");
+        const shortWarn = shortPathWarning(rootKey);
+        if (shortWarn) logger.warn(shortWarn);
 
         if (!entry.toolbarAdded) {
           addDevToolbarApp({

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import prReview, { clientAdapterModuleSource, computeContentPrefix, starlightPrReview } from "../src/index.js";
+import prReview, { clientAdapterModuleSource, computeContentPrefix, shortPathWarning, starlightPrReview } from "../src/index.js";
 
 describe("entrypoints", () => {
   const ctx = (srcDir: string, command = "dev") => {
@@ -76,5 +76,18 @@ describe("entrypoints", () => {
     p.hooks["config:setup"]({ config: { sidebar }, addIntegration });
     expect(addIntegration).toHaveBeenCalledOnce();
     expect(addIntegration.mock.calls[0][0].name).toBe("pr-review");
+  });
+});
+
+describe("shortPathWarning", () => {
+  it("warns on Windows when the root is a short (8.3) path that differs from its long form", () => {
+    const w = shortPathWarning("C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\site\\", "win32", () => "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\site");
+    expect(w).toMatch(/8\.3 short path/);
+    expect(w).toContain("runneradmin");
+  });
+  it("is silent for matching paths (case-insensitive), other platforms, and unreadable roots", () => {
+    expect(shortPathWarning("c:\\Site", "win32", () => "C:\\site")).toBeUndefined();
+    expect(shortPathWarning("/a/b", "linux", () => "/x")).toBeUndefined();
+    expect(shortPathWarning("C:\\gone", "win32", () => { throw new Error("ENOENT"); })).toBeUndefined();
   });
 });
