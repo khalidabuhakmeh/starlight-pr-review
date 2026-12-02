@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import prReview, { clientAdapterModuleSource, computeContentPrefix, shortPathWarning, starlightPrReview } from "../src/index.js";
+import prReview, { starlightPrReview } from "../src/index.js";
+import { clientAdapterModuleSource, computeContentPrefix, shortPathWarning } from "../src/internal.js";
 
 describe("entrypoints", () => {
   const ctx = (srcDir: string, command = "dev") => {
