@@ -8,6 +8,7 @@ import { registerApi, type ApiDeps } from "../src/server/api.js";
 import type { RouteCtx, RouteHandler } from "../src/server/channel.js";
 import { HttpError } from "../src/server/errors.js";
 import { GitHubClient } from "../src/server/github/client.js";
+import { ghFromFetch } from "./helpers/gh-fake.js";
 import { createTransport } from "../src/server/github/transport.js";
 import { DriftGuard } from "../src/server/pr/drift.js";
 import { HunkIndex, fileHunks, hunkFingerprints, parsePatch } from "../src/server/pr/hunks.js";
@@ -254,7 +255,7 @@ describe("DRY_RUN records the viewed mutations", () => {
       if (/mutation/.test(q)) throw new Error("a mutation reached the network");
       return new Response(JSON.stringify({ data: { viewer: { login: "me" }, repository: { pullRequest: { id: "PR_1", headRefOid: HEAD, baseRefOid: "b" } } } }), { status: 200 });
     });
-    const transport = createTransport({ root, pr: 1, dryRun: true, fetch: fetchMock as any, auth: async () => "Bearer ghp_" + "x".repeat(36) });
+    const transport = createTransport({ root, pr: 1, dryRun: true, ghRun: ghFromFetch(fetchMock as any),  });
     const client = new GitHubClient({ transport, repo: { owner: "o", name: "r" }, pr: 1 });
     await client.setFileViewed(`${P}fx/a.md`, true);
     await client.setFileViewed(`${P}fx/a.md`, false);

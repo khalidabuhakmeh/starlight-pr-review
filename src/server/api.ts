@@ -18,6 +18,8 @@ import type { Channel, RouteCtx, RouteResult } from "./channel.js";
 import { HttpError } from "./errors.js";
 import { run } from "./exec.js";
 import { extractDraftId, GitHubClient, GitHubError, withMarker } from "./github/client.js";
+import { checkGh } from "./github/preflight.js";
+import { resolveHost } from "./github/host.js";
 import { createTransport, dryRunFromEnv, type Transport } from "./github/transport.js";
 import { createLogger, type Logger } from "./log.js";
 import { detectPr, detectRepo } from "./pr/detect.js";
@@ -123,10 +125,13 @@ async function mapPool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): P
 /** Build the real dependencies: detect repo + PR, load viewer, files and set up state/drift. */
 export async function createDefaultDeps(root: string, logger: Logger): Promise<ApiDeps> {
   const dryRun = dryRunFromEnv();
-  const boot = createTransport({ root, pr: "detect", dryRun: false });
+  const host = await resolveHost({ cwd: root });
+  const check = await checkGh(host, run, root);
+  if (!check.ok) throw new Error(check.message);
+  const boot = createTransport({ root, pr: "detect", dryRun: false, host });
   const repo = await detectRepo({ cwd: root });
   const meta = await detectPr(repo, boot, { cwd: root });
-  const transport: Transport = createTransport({ root, pr: meta.number, dryRun });
+  const transport: Transport = createTransport({ root, pr: meta.number, dryRun, host });
   const slug = `${repo.owner}/${repo.name}`;
   const pull = await transport.rest<any>("GET", `/repos/${slug}/pulls/${meta.number}`);
   if (pull.status !== 200) throw new Error(`cannot read PR #${meta.number} (HTTP ${pull.status})`);
@@ -194,6 +199,13 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
   const prefix = opts.contentPrefix;
   const adapter = resolveServerAdapter(opts.adapter, opts.sidebar);
   let depsP: Promise<ApiDeps> | undefined;
+  if (!opts.loadDeps) {
+    // Startup check: one clear log line if gh is missing or logged out. The UI shows the same message on first use.
+    void resolveHost({ cwd: opts.root })
+      .then((host) => checkGh(host, run, opts.root))
+      .then((c) => { if (!c.ok) log.error(c.message!); })
+      .catch(() => undefined);
+  }
   const deps = (): Promise<ApiDeps> => {
     depsP ??= (opts.loadDeps ?? (() => createDefaultDeps(opts.root, log)))().catch((e) => {
       depsP = undefined; // let the next request retry

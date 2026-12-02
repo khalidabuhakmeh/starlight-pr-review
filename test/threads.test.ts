@@ -8,6 +8,7 @@ import { registerApi, type ApiDeps } from "../src/server/api.js";
 import type { RouteCtx, RouteHandler } from "../src/server/channel.js";
 import { HttpError } from "../src/server/errors.js";
 import { GitHubClient, withMarker } from "../src/server/github/client.js";
+import { ghFromFetch } from "./helpers/gh-fake.js";
 import { createTransport, type HttpResult, type Transport } from "../src/server/github/transport.js";
 import { DriftGuard } from "../src/server/pr/drift.js";
 import { HunkIndex } from "../src/server/pr/hunks.js";
@@ -348,7 +349,7 @@ describe("DRY_RUN records every new mutation", () => {
       else throw new Error("a mutation reached the network: " + q.slice(0, 80));
       return new Response(JSON.stringify({ data }), { status: 200 });
     });
-    const transport = createTransport({ root, pr: 1, dryRun: true, fetch: fetchMock as any, run: vi.fn() as any, auth: async () => "Bearer x", now: () => new Date("2026-12-02T10:00:00.000Z") });
+    const transport = createTransport({ root, pr: 1, dryRun: true, ghRun: ghFromFetch(fetchMock as any), run: vi.fn() as any,  now: () => new Date("2026-12-02T10:00:00.000Z") });
     const gh = new GitHubClient({ transport, repo: { owner: "o", name: "r" }, pr: 1, sleep: async () => undefined });
     await gh.loadPullRequest();
     expect(gh.viewerAvatarUrl).toBe("av");

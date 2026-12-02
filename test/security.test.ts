@@ -8,7 +8,6 @@ import { createChannel } from "../src/server/channel.js";
 import { confinePath, run, writeBodyFile } from "../src/server/exec.js";
 import { configHostIsLoopback, Guard, isLoopbackAddress } from "../src/server/guard.js";
 import { clearSecrets, createLogger, redact, redactString, registerSecret } from "../src/server/log.js";
-import { _setTokenForTests, authHeader } from "../src/server/token.js";
 
 const GHP = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
 const PAT = "github_pat_" + "11ABCDEFG0abcdefghij_KLMNOPQRSTUVWXYZ0123456789";
@@ -44,16 +43,15 @@ describe("redactor", () => {
 });
 
 describe("token", () => {
-  it("authHeader uses the env token and registers it for redaction", async () => {
-    _setTokenForTests(undefined);
-    process.env.GH_TOKEN = GHP;
-    try {
-      expect(await authHeader()).toBe(`Bearer ${GHP}`);
-      expect(redactString(GHP)).toBe("[REDACTED]");
-    } finally {
-      delete process.env.GH_TOKEN;
-      _setTokenForTests(undefined);
-      clearSecrets();
+  it("the package has no token handling: no Authorization header, no `gh auth token`", async () => {
+    const { readdirSync, readFileSync, statSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : [join(d, n)]));
+    const src = walk("src/server").filter((f) => f.endsWith(".ts"));
+    for (const f of src) {
+      const text = readFileSync(f, "utf8");
+      expect(text, f).not.toMatch(/GITHUB_TOKEN|api\.github\.com|authHeader|"auth", "token"/);
+      expect(text.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, ""), f).not.toMatch(/authorization:\s/i);
     }
   });
 });
