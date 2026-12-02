@@ -332,8 +332,9 @@ export class KeepVisible {
     return !this.hover && !this.focusInside() && this.now() - this.lastUser >= KeepVisible.QUIET_MS;
   }
 
-  reveal(row: HTMLElement) {
-    if (!this.allowed()) return false;
+  /** `force`: an explicit request (a keypress) skips the guards that protect a reader who is using the list. */
+  reveal(row: HTMLElement, force = false) {
+    if (!force && !this.allowed()) return false;
     this.lastOwn = this.now();
     const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     row.scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });

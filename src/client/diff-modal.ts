@@ -158,10 +158,29 @@ export class DiffModal {
   private onKey = (e: KeyboardEvent) => {
     if (!this.wrap) return;
     const s = shortcutFor(e);
+    if (s === "highlight") {
+      e.preventDefault();
+      this.flashHunk();
+      return;
+    }
     if (s !== "next" && s !== "prev") return;
     e.preventDefault();
     this.step(s === "next" ? 1 : -1);
   };
+
+  /** `h`: bring the hunk back to the top of the body and emphasize it briefly (a static tint under reduced motion). */
+  private flashTimer = 0;
+  private flashHunk() {
+    const body = this.body;
+    const frame = body?.querySelector<HTMLElement>(".pdv-frame, .pdv-note");
+    if (!body || !frame) return;
+    body.scrollTo?.({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" });
+    frame.removeAttribute("data-flash");
+    void frame.offsetWidth; // restart the animation on a quick second press
+    frame.setAttribute("data-flash", "");
+    window.clearTimeout(this.flashTimer);
+    this.flashTimer = window.setTimeout(() => frame.removeAttribute("data-flash"), 1200);
+  }
 
   private index(): number {
     const c = this.cur;
@@ -201,6 +220,7 @@ export class DiffModal {
     document.documentElement.style.overflow = this.prevOverflow;
     this.disposeWidgets();
     window.clearTimeout(this.slowTimer);
+    window.clearTimeout(this.flashTimer);
     const cur = this.cur;
     const back = this.opener?.isConnected ? this.opener : cur ? this.d.restoreFocus?.(cur.path, cur.hunkIndex) : null;
     this.opener = undefined;

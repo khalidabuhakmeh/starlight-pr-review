@@ -567,6 +567,7 @@ export class Drawer {
     this.threadsPanel.dispose();
     this.threads.dispose();
     this.highlighter.dispose();
+    window.clearTimeout(this.flashRowTimer);
     this.spy.dispose();
     this.keep?.dispose();
     this.diffModal.dispose();
@@ -904,10 +905,40 @@ export class Drawer {
     });
   }
 
+  private flashRowTimer = 0;
+  /**
+   * `h`: show the page highlight of the current change again (the one `v`, `c` and `d` act on). It only re-draws: the current change,
+   * the cursor, viewed state and history are untouched and focus does not move. A block hidden in a tab or a closed <details> is revealed
+   * the way navigation reveals it, and the page is aligned with the same anchor geometry. Highlighter.show() clears the previous box,
+   * timers and listeners, so a repeat (mid-fade or after the fade) leaves exactly one highlight.
+   */
+  private replayHighlight() {
+    const s = this.state;
+    const c = this.currentRef();
+    if (!s || !c) return this.flash("Click a change or press j to pick one first.", "info");
+    const f = s.files[c.fileIndex]!;
+    const hk = hunkOf(f, c.hunkIndex);
+    const t = hk && f.url && normPath(f.url) === normPath(location.pathname) && hk.region !== "frontmatter" ? findTarget(document, f.path, hk) : null;
+    if (!hk || !t || hunkRendering(document, f.path, hk).state === "none") return this.flash("This change isn't on this page. Press d to see its diff.", "info");
+    revealAncestors(t.el);
+    this.highlighter.show(t, 4500, true);
+    const row = this.panel.currentRow();
+    if (row) {
+      this.keep ??= new KeepVisible(this.bodyEl, this.aside, () => !!this.shadow.activeElement && this.aside.contains(this.shadow.activeElement));
+      this.keep.reveal(row, true);
+      row.removeAttribute("data-flash");
+      void row.offsetWidth;
+      row.setAttribute("data-flash", "");
+      window.clearTimeout(this.flashRowTimer);
+      this.flashRowTimer = window.setTimeout(() => row.removeAttribute("data-flash"), 1200);
+    }
+  }
+
   private runShortcut(k: Shortcut) {
     if (!this.alive) return;
     if (k === "help") return this.toggleHelp();
     if (k === "comment") return this.commentOnCurrent();
+    if (k === "highlight") return this.replayHighlight();
     if (k === "diff") {
       const c = this.currentRef();
       const f = c && this.state?.files[c.fileIndex];
@@ -963,7 +994,7 @@ export class Drawer {
     d.setAttribute("aria-label", "Keyboard shortcuts");
     d.tabIndex = -1;
     d.innerHTML =
-      "<div><kbd>j</kbd> / <kbd>k</kbd> next / previous unviewed change</div><div><kbd>v</kbd> toggle viewed for the current change</div><div><kbd>Shift</kbd>+<kbd>V</kbd> toggle the whole file</div><div><kbd>c</kbd> comment on the current change</div><div><kbd>Shift</kbd>+click a block while commenting: extend the line range</div><div><kbd>?</kbd> this help · <kbd>Esc</kbd> closes the innermost panel, then collapses the drawer</div>";
+      "<div><kbd>j</kbd> / <kbd>k</kbd> next / previous unviewed change</div><div><kbd>v</kbd> toggle viewed for the current change</div><div><kbd>Shift</kbd>+<kbd>V</kbd> toggle the whole file</div><div><kbd>c</kbd> comment on the current change</div><div><kbd>h</kbd> highlight the current change again</div><div><kbd>Shift</kbd>+click a block while commenting: extend the line range</div><div><kbd>?</kbd> this help · <kbd>Esc</kbd> closes the innermost panel, then collapses the drawer</div>";
     const incl = h("label", "opt");
     const cb = h("input");
     cb.type = "checkbox";
