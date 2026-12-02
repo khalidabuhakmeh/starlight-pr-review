@@ -5,9 +5,7 @@ site in `astro dev` with a PR checked out, read the changed pages as readers wil
 edits, resolve threads, and sync everything into your own *pending* GitHub review. It is a dev-only plugin plus a CLI
 that sets the PR up for you.
 
-<!-- TODO: screenshot of the review drawer open beside a changed docs page. Add the image file, then reference it here:
-![The review drawer open beside a changed docs page](IMAGE_PATH)
--->
+![A docs page with the review drawer open beside it: the current change is highlighted on the page and every change in the drawer shows its status](https://raw.githubusercontent.com/khalidabuhakmeh/starlight-pr-review/main/docs/images/review-drawer-light.webp)
 
 ## Security model
 
@@ -111,6 +109,12 @@ export default defineConfig({
 ## Using the review UI
 
 In dev, the Astro dev toolbar gets a **PR Review** app. Turn it on to open the review drawer. By default the drawer floats over the page; **Dock** makes the page reflow beside it.
+
+![The diff modal showing a changed line in a docs page, with Prev, Next and Show on page actions](https://raw.githubusercontent.com/khalidabuhakmeh/starlight-pr-review/main/docs/images/diff-modal.webp)
+
+The drawer also follows the site theme:
+
+![The same review drawer in the dark theme](https://raw.githubusercontent.com/khalidabuhakmeh/starlight-pr-review/main/docs/images/review-drawer-dark.webp)
 
 - **File list.** The drawer lists the PR's changed files, grouped by section, with a status for each: Added, Modified, Renamed, Deleted and so on. Files you have not reviewed sit under *To review*; **viewed** files move to a collapsed *Viewed* group. Mark a file or an individual change as viewed from the list or the floating bar next to the highlighted change.
 - **Current change.** The change you are on is highlighted on the rendered page. `j` and `k` move to the next and previous change, across files.
