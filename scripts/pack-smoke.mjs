@@ -120,7 +120,7 @@ async function check(manager, tarball) {
       injText = inj.text;
     }
     const imp = [...injText.matchAll(/(?:from\s*|import\s*)["']([^"']*client\/main[^"']*)["']/g)].map((m) => m[1])[0];
-    if (!imp) fail(`page does not import the client entrypoint\n${[...page.text.matchAll(/<script[^>]*>/g)].map((m) => m[0]).join("\n")}\n${[...page.text.matchAll(/<script(?![^>]*src=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1].slice(0, 300)).join("\n---\n")}`);
+    if (!imp) fail(`page does not import the client entrypoint\nOTHER SCRIPTS: ${[...page.text.matchAll(/<script[^>]*src="([^"]*)"/g)].map((m) => m[1]).filter((u) => !/starlight\/dist/.test(u)).join("\n")}\nTAIL: ${page.text.slice(-1500)}\n${[...page.text.matchAll(/<script[^>]*>/g)].map((m) => m[0]).join("\n")}\n${[...page.text.matchAll(/<script(?![^>]*src=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1].slice(0, 300)).join("\n---\n")}`);
     const main = await get(imp);
     if (main.status !== 200) fail(`client module ${imp} returned ${main.status}\n${log}`);
     console.log(`ok: ${imp} -> 200`);
