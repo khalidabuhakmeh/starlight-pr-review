@@ -2,7 +2,7 @@
 import type { ApiFile, ApiHunk } from "../shared/api.js";
 import { ATTR_SRC } from "../shared/attrs.js";
 import { icon } from "./dom.js";
-import { disposeHunkDiff, frontmatterSummary, renderDiffNote, renderHunkDiff, type DiffLoader } from "./diff-view.js";
+import { frontmatterSummary } from "./diff-view.js";
 import { renderingOf } from "./rendered.js";
 import { goToChange, goToSection, normPath, readCursor } from "./nav.js";
 import { directionBetween } from "./vt.js";
@@ -56,7 +56,6 @@ export function pageSrcs(doc: ParentNode = document): Set<string> {
   return s;
 }
 
-const CHIP: Record<string, string> = { added: "A", modified: "M", renamed: "R", removed: "D", copied: "C", changed: "M", unchanged: "·" };
 const CHIP_WORD: Record<string, string> = { added: "Added", modified: "Modified", renamed: "Renamed", removed: "Deleted", copied: "Copied", changed: "Modified", unchanged: "Unchanged" };
 const UI_KEY = "pr-review:panel";
 
@@ -116,17 +115,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
-/** What the panel needs to show a change's source diff (T1.21). */
-export interface PanelDiffDeps {
-  loader: DiffLoader;
-  canComment(path: string): boolean;
-  onLineComment(path: string, side: "LEFT" | "RIGHT", line: number, text: string): void;
-  commentOnFile(path: string): void;
-}
-
 export interface PanelDeps {
+  /** Open the change's source diff in the large diff modal. `opener` gets the focus back when it closes. */
+  openDiff?(path: string, hunkIndex: number, opener?: HTMLElement): void;
   onChange(target: Target | null, ref?: { file: ApiFile; hunk: ApiHunk }): void;
-  diff?: PanelDiffDeps;
   /** The PR head the displayed files belong to. */
   head?(): string | undefined;
   /** False once the owning drawer is destroyed (cancels pending lazy navigation). */
@@ -155,9 +147,8 @@ export class Panel {
   counts = new Map<string, number>();
   /** Preview widgets are reused across renders so thumbnails are not fetched again on every checkbox. */
   private previews = new Map<string, HTMLElement>();
+  /** Text-patch "Show diff" rows of non-page files, by path. */
   private diffOpen = new Set<string>();
-  private diffKeysOpen = new Set<string>();
-  private diffWidgets = new Map<string, { el: HTMLElement; closed: boolean }>();
   // persistent header (kept across renders so typing in the filter keeps focus)
   private progText = el("div", "progress-text");
   private barFill = el("div", "bar-fill");
@@ -178,7 +169,7 @@ export class Panel {
     this.bar.setAttribute("aria-label", "Changes viewed");
     this.bar.append(this.barFill);
     this.filterInput.type = "search";
-    this.filterInput.placeholder = "Filter pages by title or path";
+    this.filterInput.placeholder = "Filter files by title or path";
     this.filterInput.setAttribute("aria-label", "Filter changed files by title or path");
     this.filterInput.addEventListener("input", () => {
       this.filter = this.filterInput.value;
@@ -226,40 +217,24 @@ export class Panel {
   /** Panel (and drawer) teardown: nothing may keep observing, fetching or holding object URLs. */
   dispose() {
     this.pruneWidgets(new Set());
-    this.pruneDiffs(new Set());
   }
 
-  private dkey = (path: string, index: number) => `${path}\u0000${index}`;
-  private pruneDiffs(keep: Set<string>) {
-    for (const [k, w] of this.diffWidgets) {
-      if (keep.has(k)) continue;
-      w.closed = true; // a late load must not render into a removed widget
-      w.el.querySelectorAll<HTMLElement>(".pdv").forEach(disposeHunkDiff);
-      this.diffWidgets.delete(k);
-    }
-  }
-
-  /** The PR head changed: drop every loaded diff widget now. Nothing is rebuilt until the new files arrive and the panel renders again. */
-  disposeDiffs() {
-    this.pruneDiffs(new Set());
-  }
-
-  /** Widgets are keyed by head too, so a hunk of a new head can never inherit the old one's labels. */
-  private wkey = (key: string) => `${this.deps.head?.() ?? ""}\u0001${key}`;
-
-  /** Expand the file, open the change's source diff and bring it into view (also used when a change has nothing to point at on the page). */
+  /** Expand the file and open the change's source diff in the modal (also used when a change has nothing to point at on the page). */
   openDiff(path: string, hunkIndex: number) {
     const f = this.files.find((x) => x.path === path);
     const h = f?.hunks.find((x) => x.index === hunkIndex);
     if (!f || !h) return;
-    this.diffOpen.add(this.dkey(path, hunkIndex));
     const list = h.viewed ? this.ui.expandedViewed : this.ui.expanded;
     if (h.viewed) this.ui.viewedOpen = true;
     if (!list.includes(path)) list.push(path);
     this.persist();
     this.renderLists();
-    const box = this.root.querySelector(`[data-diff-key="${CSS.escape(this.dkey(path, hunkIndex))}"]`);
-    box?.scrollIntoView({ block: "nearest" });
+    this.deps.openDiff?.(path, hunkIndex, this.diffButton(path, hunkIndex) ?? undefined);
+  }
+
+  /** The Diff button of one change row (the modal's focus goes back to it). */
+  diffButton(path: string, hunkIndex: number): HTMLElement | null {
+    return this.root.querySelector(`button.change-diff-btn[data-path="${CSS.escape(path)}"][data-hunk="${hunkIndex}"]`);
   }
 
   private changeTags(f: ApiFile, hk: ApiHunk): HTMLElement[] {
@@ -267,53 +242,13 @@ export class Panel {
     if (hk.region === "frontmatter") {
       out.push(Object.assign(el("span", "tag tag-fm", "Frontmatter"), { title: "Only the page's metadata changed; nothing on the rendered page shows it" }));
       const s = frontmatterSummary(hk);
-      if (s) out.push(el("span", "tag-sum", s));
+      if (s) out[0]!.title = `${s}. Only the page's metadata changed; nothing on the rendered page shows it`;
     } else {
       const r = renderingOf(f.path, hk);
       if (r?.kind === "source") out.push(Object.assign(el("span", "tag tag-src", "Source only"), { title: "Nothing on the rendered page shows this change; its source diff does" }));
-      else if (r?.kind === "other-version") out.push(Object.assign(el("span", "tag tag-src", "Other version"), { title: `${r.label}: this change is in a version that is not selected on the page; its source diff shows it` }), el("span", "tag-sum", r.label));
+      else if (r?.kind === "other-version") out.push(Object.assign(el("span", "tag tag-src", "Other version"), { title: `${r.label}: this change is in a version that is not selected on the page; its source diff shows it` }));
     }
     return out;
-  }
-
-  private buildDiff(f: ApiFile, hk: ApiHunk): { el: HTMLElement; closed: boolean } {
-    const d = this.deps.diff!;
-    const rec = { el: el("div", "change-diff"), closed: false };
-    const head = el("div", "change-diff-head");
-    for (const t of this.changeTags(f, hk)) head.append(t);
-    const actions = el("span", "change-diff-actions");
-    const onFile = el("button", "link-btn", "Comment on the file");
-    onFile.type = "button";
-    onFile.addEventListener("click", () => d.commentOnFile(f.path));
-    const gh = el("a", "link-btn", "Open on GitHub");
-    gh.href = f.diffUrl;
-    gh.target = "_blank";
-    gh.rel = "noopener noreferrer";
-    actions.append(onFile, gh);
-    head.append(actions);
-    const body = el("div", "change-diff-body");
-    body.append(renderDiffNote("Loading the diff…"));
-    rec.el.append(head, body);
-    d.loader.load(f.path).then(
-      (resp) => {
-        if (rec.closed) return;
-        const dh = resp.hunks.find((x) => x.index === hk.index);
-        body.replaceChildren(
-          dh
-            ? renderHunkDiff(dh, { canComment: () => d.canComment(f.path), onLineComment: (side, line, text) => d.onLineComment(f.path, side, line, text) })
-            : renderDiffNote("This change is not in the diff the server loaded. Refresh the review to see it."),
-        );
-      },
-      (e: { status?: number; error?: string; details?: { diffUrl?: string } }) => {
-        if (rec.closed) return;
-        body.replaceChildren(
-          e?.status === 413
-            ? renderDiffNote("This file's diff is too large to show here.", e.details?.diffUrl ? { href: e.details.diffUrl, label: "Open on GitHub" } : undefined)
-            : renderDiffNote(`Couldn't load the diff: ${e?.error ?? "unknown error"}`),
-        );
-      },
-    );
-    return rec;
   }
 
   private persist() {
@@ -366,7 +301,14 @@ export class Panel {
     const nTo = toReview.length;
     frag.append(el("h2", "panel-h", `To review (${nTo} file${nTo === 1 ? "" : "s"})`));
     frag.append(this.groupedList(toReview, "review"));
-    if (!nTo) frag.append(el("div", "meta empty", this.filter ? "No files match the filter." : files.length ? "Nothing left to review." : "No changed files."));
+    if (!nTo) {
+      const hidden = this.filter && !this.ui.viewedOpen ? viewed.length : 0;
+      if (hidden) {
+        const box = el("div", "meta empty empty-viewed");
+        box.append(`${hidden} match${hidden === 1 ? "" : "es"} in Viewed. `, this.expandViewedButton("Expand Viewed"));
+        frag.append(box);
+      } else frag.append(el("div", "meta empty", this.filter ? "No files match the filter." : files.length ? "Nothing left to review." : "No changed files."));
+    }
     const toggle = el("button", "bucket-toggle");
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", String(this.ui.viewedOpen));
@@ -380,13 +322,24 @@ export class Panel {
     if (this.ui.viewedOpen) frag.append(this.groupedList(viewed, "viewed"));
     this.lists.replaceChildren(frag);
     this.pruneWidgets(new Set([...this.lists.querySelectorAll<HTMLElement>("li.file[data-path]")].map((li) => li.dataset.path!)));
-    this.pruneDiffs(new Set([...this.lists.querySelectorAll<HTMLElement>("[data-diff-key]")].map((e) => this.wkey(e.dataset.diffKey!))));
     if (sc && top) sc.scrollTop = top;
     else if (this.first && this.current >= 0) {
       // first open: centre the current page instead of leaving it at the bottom edge
       this.first = false;
       this.root.querySelector(".current")?.scrollIntoView({ block: "center" });
     }
+  }
+
+  /** A link-style button that opens the Viewed bucket (the only place a filter can still have matches). */
+  private expandViewedButton(label: string): HTMLButtonElement {
+    const b = el("button", "link-btn expand-viewed", label);
+    b.type = "button";
+    b.addEventListener("click", () => {
+      this.ui.viewedOpen = true;
+      this.persist();
+      this.renderLists();
+    });
+    return b;
   }
 
   private groupedList(entries: Array<{ f: ApiFile; i: number }>, bucket: "review" | "viewed"): HTMLElement {
@@ -429,9 +382,7 @@ export class Panel {
       void this.deps.viewed?.set({ paths: [f.path], viewed: v }),
     );
     fileCheck.classList.add("file-check");
-    const chip = el("span", `chip chip-${f.status}`, CHIP[f.status] ?? "M");
-    chip.title = CHIP_WORD[f.status] ?? f.status;
-    chip.setAttribute("aria-label", chip.title);
+    const chip = el("span", `chip chip-${f.status}`, CHIP_WORD[f.status] ?? "Modified");
     const name = el("span", "fname");
     name.title = f.path;
     const a = el("a", "link", fileTitle(f));
@@ -534,30 +485,24 @@ export class Panel {
         b.addEventListener("click", () =>
           goToChange(f, c.hunk.index, (t, hk) => this.deps.onChange(t, hk ? { file: f, hunk: hk } : undefined), { dir: directionBetween(this.files, readCursor(), location.pathname, { path: f.path, hunkIndex: c.hunk.index }) }),
         );
-        item.append(b);
+        b.title = c.label;
+        // one compact line: checkbox, label (never wraps), +/-, tag, Diff
+        const stat = el("span", "change-stat");
+        const removed = c.hunk.removed.reduce((n, r) => n + r.count, 0);
+        stat.append(el("span", "add", `+${c.hunk.addedLines.length}`), document.createTextNode(" "), el("span", "del", `−${removed}`));
+        stat.title = `${c.hunk.addedLines.length} added, ${removed} removed`;
+        item.append(b, stat);
         for (const t of this.changeTags(f, c.hunk)) item.append(t);
-        if (this.deps.diff) {
-          const key = this.dkey(f.path, c.hunk.index);
-          const open = this.diffOpen.has(key);
+        if (this.deps.openDiff) {
           const db = el("button", "change-diff-btn");
           db.type = "button";
+          db.dataset.path = f.path;
+          db.dataset.hunk = String(c.hunk.index);
           db.append(icon("code"), " Diff");
-          db.title = "Show the source diff of this change (d)";
-          db.setAttribute("aria-expanded", String(open));
-          db.addEventListener("click", () => {
-            if (this.diffOpen.has(key)) this.diffOpen.delete(key);
-            else this.diffOpen.add(key);
-            this.renderLists();
-          });
+          db.title = "Open the source diff of this change (d)";
+          db.setAttribute("aria-haspopup", "dialog");
+          db.addEventListener("click", () => this.deps.openDiff!(f.path, c.hunk.index, db));
           item.append(db);
-          if (open) {
-            let rec = this.diffWidgets.get(this.wkey(key));
-            if (!rec) this.diffWidgets.set(this.wkey(key), (rec = this.buildDiff(f, c.hunk)));
-            const box = el("div", "change-diff-box");
-            box.dataset.diffKey = key;
-            box.append(rec.el);
-            item.append(box);
-          }
         }
         cl.append(item);
       }

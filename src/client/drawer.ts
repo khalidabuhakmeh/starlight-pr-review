@@ -1,7 +1,7 @@
 /** The review drawer: a fixed right overlay inside one Shadow DOM host. Never touches the page layout. */
 import css from "./styles.css?inline";
 import { api, bootstrap, isMock, type ApiError } from "./api.js";
-import { button } from "./dom.js";
+import { button, icon } from "./dom.js";
 import { defaultBlobApi, openImageDiff, type BlobPreviewDeps, type ImageDiffHandle } from "./blob-preview.js";
 import type { ApiFile, ApiHunk, ApiState } from "../shared/api.js";
 import { Anchor, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, findTarget, type Target } from "./nav.js";
@@ -24,6 +24,7 @@ import { ThreadStore } from "./threads.js";
 import { ThreadsPanel } from "./threads-panel.js";
 import { remoteHeadings } from "./nav.js";
 import { Panel } from "./panel.js";
+import { DiffModal } from "./diff-modal.js";
 import { Composer } from "./composer.js";
 import { DraftList } from "./draft-list.js";
 import { DraftStore } from "./drafts.js";
@@ -34,7 +35,33 @@ import type { Ctx, Gate } from "./ctx.js";
 const W_KEY = "pr-review:width";
 const C_KEY = "pr-review:collapsed";
 const HINT_KEY = "pr-review:hint-seen";
+const DOCK_KEY = "pr-review:dock";
+const HINT_SESSIONS_KEY = "pr-review:hint-sessions";
+const HINT_COUNTED_KEY = "pr-review:hint-counted";
+/** The tip is retired after this many sessions even when never dismissed. */
+export const HINT_MAX_SESSIONS = 3;
 const MIN_W = 280;
+const RAIL_W = 34;
+const DOCK_STYLE_ID = "pr-review-dock-style";
+/** Page-side rules (outside the shadow root) that make room for the docked panel: the page's own width shrinks, and fixed bars stop short of it. */
+const DOCK_CSS = `html[data-pr-review-dock] { padding-inline-end: var(--prr-dock-w, 0px); }
+html[data-pr-review-dock] header.header, html[data-pr-review-dock] .page > header { inset-inline-end: var(--prr-dock-w, 0px); width: auto; }`;
+
+/** Count this session once and say whether the tip should still show: not after "Got it", and not after HINT_MAX_SESSIONS sessions. */
+export function shouldShowTip(): boolean {
+  try {
+    if (localStorage.getItem(HINT_KEY)) return false;
+    let n = Number(localStorage.getItem(HINT_SESSIONS_KEY)) || 0;
+    if (!sessionStorage.getItem(HINT_COUNTED_KEY)) {
+      n += 1;
+      localStorage.setItem(HINT_SESSIONS_KEY, String(n));
+      sessionStorage.setItem(HINT_COUNTED_KEY, "1");
+    }
+    return n <= HINT_MAX_SESSIONS;
+  } catch {
+    return false;
+  }
+}
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -93,17 +120,25 @@ export class Drawer {
   private identityKey = (s: ApiState) => `${sourceOnlyIdentity(s)}/${s.pr.baseRefName}`;
   private panel = new Panel({
     onChange: (t, ref) => this.onChangeNav(t, ref?.hunk, ref?.file),
+    openDiff: (path, idx, opener) => this.diffModal.open(path, idx, opener),
     alive: () => this.alive,
     viewed: this.viewed,
     writable: () => this.writeBlock() === null,
     blob: this.blobDeps,
     head: () => (this.state ? this.identityKey(this.state) : undefined),
-    diff: {
-      loader: this.diffLoader,
-      canComment: (p) => this.gate(p).ok,
-      onLineComment: (p, side, line, text) => this.commentOnLine(p, side, line, text),
-      commentOnFile: (p) => this.commentOnFile(p),
-    },
+  });
+  /** The source diff of one change, in a large modal over the page. */
+  private diffModal = new DiffModal({
+    root: this.shadow,
+    loader: this.diffLoader,
+    files: () => this.state?.files ?? [],
+    changes: () => allChanges(this.state?.files ?? []).map((c) => ({ path: this.state!.files[c.fileIndex]!.path, hunkIndex: c.hunkIndex })),
+    canComment: (p) => this.gate(p).ok,
+    onLineComment: (p, side, line, text) => this.commentOnLine(p, side, line, text),
+    commentOnFile: (p) => this.commentOnFile(p),
+    showOnPage: (file, hunk) => this.showChangeOnPage(file, hunk),
+    reserve: () => Math.round(this.aside.getBoundingClientRect().width) || parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380,
+    restoreFocus: (p, i) => this.panel.diffButton(p, i),
   });
   private syncEl = h("span", "badge sync", "Syncing…");
   private bar = new ChangeBar(this.layer, () => this.visibleRight());
@@ -115,6 +150,15 @@ export class Drawer {
   private counter = h("span", "meta");
   private collapseBtn = h("button", "", "»");
   private railBtn = h("button", "", "«");
+  /** Dock toggle: the label says what pressing it does, in place. Overlay is the default. */
+  private dockBtn = h("button", "dock-btn", "Dock");
+  private docked = localStorage.getItem(DOCK_KEY) === "1";
+  /** The slim rail's glanceable state: unsent drafts and review progress. */
+  private railDrafts = h("span", "rail-drafts");
+  private railProg = h("span", "rail-prog");
+  private railFill = h("span", "rail-prog-fill");
+  /** The tip's first-session decision, taken once per drawer so re-renders do not count sessions again. */
+  private tipOn = shouldShowTip();
   /** Polite live region: screen readers hear where a navigation landed. */
   private liveEl = Object.assign(h("div", "sr-only"), { role: "status" });
   private submitBtn = h("button", "primary", "Submit review");
@@ -186,7 +230,12 @@ export class Drawer {
     const rail = h("div", "rail");
     this.railBtn.title = "Expand PR review";
     this.railBtn.setAttribute("aria-label", "Expand PR review");
-    rail.append(this.railBtn, Object.assign(h("span", "vt", "PR review")));
+    this.railDrafts.hidden = true;
+    this.railProg.setAttribute("role", "progressbar");
+    this.railProg.setAttribute("aria-valuemin", "0");
+    this.railProg.append(this.railFill);
+    this.railProg.hidden = true;
+    rail.append(this.railBtn, this.railDrafts, this.railProg, Object.assign(h("span", "vt", "PR review")));
     const full = (this.fullEl = h("div", "full"));
     this.footerEl.append(this.footCount, this.submitBtn);
     full.append(this.headerEl, this.bodyEl, this.draftsEl, this.footerEl);
@@ -250,6 +299,7 @@ export class Drawer {
     // Without an explicit choice, a narrow window starts on the slim rail (at 1024px the drawer would cover over a third of the page).
     const pref = localStorage.getItem(C_KEY);
     this.setCollapsed(pref === "1" || (pref === null && innerWidth < 1200), false);
+    this.setDocked(this.docked, false);
     this.wire(resize);
     this.renderHeader();
   }
@@ -261,6 +311,7 @@ export class Drawer {
     if (on) this.listScroll = this.bodyEl.scrollTop;
     this.fullEl.classList.toggle("composing", on);
     if (!on) requestAnimationFrame(() => (this.bodyEl.scrollTop = this.listScroll));
+    this.diffModal.setComposing(on);
   }
 
   /** Where the visible page ends: the left edge of whatever the drawer currently occupies (the 34px rail when collapsed, the whole drawer when expanded), minus a clearance. */
@@ -269,7 +320,7 @@ export class Drawer {
     const r = this.aside.getBoundingClientRect();
     if (r.width > 0) return r.left - CLEARANCE;
     // not laid out (or no layout engine): derive the same edge from the drawer's own sizing
-    const w = this.collapsed ? 34 : parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380;
+    const w = this.collapsed ? RAIL_W : parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380;
     return innerWidth - w - CLEARANCE;
   }
 
@@ -285,6 +336,7 @@ export class Drawer {
   private setWidth(w: number) {
     const w2 = Math.max(MIN_W, Math.min(w, Math.round(innerWidth * 0.9)));
     this.aside.style.setProperty("--prr-w", `${w2}px`);
+    this.applyDock();
     this.relayout();
     return w2;
   }
@@ -293,7 +345,40 @@ export class Drawer {
     this.aside.classList.toggle("collapsed", c);
     this.collapseBtn.setAttribute("aria-expanded", String(!c));
     if (persist) localStorage.setItem(C_KEY, c ? "1" : "0");
+    this.applyDock();
     this.relayout();
+  }
+
+  get isDocked() {
+    return this.docked;
+  }
+  /** Overlay (default): the panel floats over the page. Docked: the page gives it room and reflows beside it. */
+  setDocked(on: boolean, persist = true) {
+    this.docked = on;
+    this.aside.classList.toggle("docked", on);
+    this.dockBtn.textContent = on ? "Undock" : "Dock";
+    this.dockBtn.title = on ? "Float the panel over the page again" : "Dock the panel beside the page so it never covers content";
+    this.dockBtn.setAttribute("aria-label", on ? "Undock panel: float it over the page" : "Dock panel beside the page");
+    if (persist) localStorage.setItem(DOCK_KEY, on ? "1" : "0");
+    this.applyDock();
+    this.relayout();
+  }
+  private applyDock() {
+    const root = document.documentElement;
+    if (!this.docked || !this.alive) {
+      root.removeAttribute("data-pr-review-dock");
+      root.style.removeProperty("--prr-dock-w");
+      return;
+    }
+    if (!document.getElementById(DOCK_STYLE_ID)) {
+      const st = document.createElement("style");
+      st.id = DOCK_STYLE_ID;
+      st.textContent = DOCK_CSS;
+      document.head.append(st);
+    }
+    const w = this.collapsed ? RAIL_W : parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380;
+    root.style.setProperty("--prr-dock-w", `${w}px`);
+    root.setAttribute("data-pr-review-dock", "");
   }
   get collapsed() {
     return this.aside.classList.contains("collapsed");
@@ -304,6 +389,8 @@ export class Drawer {
       this.setCollapsed(true);
       this.railBtn.focus();
     });
+    this.dockBtn.type = "button";
+    this.dockBtn.addEventListener("click", () => this.setDocked(!this.docked));
     this.railBtn.addEventListener("click", () => {
       this.setCollapsed(false);
       this.collapseBtn.focus();
@@ -333,6 +420,7 @@ export class Drawer {
       if (e.key === "Escape" && !e.defaultPrevented) {
         // innermost first: image viewer, submit dialog, composer, and only then the drawer
         if (this.viewer) return this.viewer.close();
+        if (this.diffModal.isOpen && !this.composer.isOpen && !this.submitDlg.isOpen) return this.diffModal.close();
         if (this.submitDlg.isOpen) return this.submitDlg.close();
         if (this.composer.isOpen) return this.composer.requestClose();
       }
@@ -406,10 +494,12 @@ export class Drawer {
     this.threadsPanel.dispose();
     this.threads.dispose();
     this.highlighter.dispose();
+    this.diffModal.dispose();
     this.composer.destroy();
     this.submitDlg.destroy();
     this.list.dispose();
     this.drafts.dispose();
+    this.applyDock();
     this.host.remove();
   }
 
@@ -417,9 +507,9 @@ export class Drawer {
     if (!this.alive) return;
     if (t) {
       this.announceChange();
+      revealAncestors(t.el); // before the highlight: a hidden tab or a closed <details> has no box to draw around
       this.highlighter.show(t, 4500, scroll);
       this.showBar(t);
-      revealAncestors(t.el);
       this.prefetchNeighbours();
     } else this.unmappable();
   }
@@ -540,6 +630,7 @@ export class Drawer {
       this.drafts.replaceAll(fresh.drafts);
       if (moved) this.renderAll(); // new hunks: rebuild the panel (and its open diffs) from them
       this.stateChanged();
+      if (moved) this.diffModal.refresh();
       void this.composer.headArrived();
     } catch {
       void this.composer.headArrived();
@@ -549,6 +640,9 @@ export class Drawer {
 
   private updateSubmit() {
     const n = this.drafts.list().length;
+    this.railDrafts.hidden = !n;
+    this.railDrafts.replaceChildren(icon("comment"), String(n));
+    this.railDrafts.title = this.railDrafts.ariaLabel = `${n} draft comment${n === 1 ? "" : "s"}`;
     this.footCount.textContent = n ? `${n} draft comment${n === 1 ? "" : "s"}` : "No comments yet";
     this.submitBtn.textContent = "Submit review…";
     this.stateSubs.forEach((f) => f());
@@ -633,11 +727,22 @@ export class Drawer {
     this.showTarget(t);
   }
 
-  /** Open one change's source diff in the panel (expanding its file) and announce it. */
+  /** Open one change's source diff in the modal (the drawer lists its file) and announce it. */
   openDiff(path: string, hunkIndex: number) {
     this.setCollapsed(false);
     this.panel.openDiff(path, hunkIndex);
-    this.liveEl.textContent = "Showing the source diff of this change in the drawer";
+    this.liveEl.textContent = "Showing the source diff of this change";
+  }
+
+  /** The modal's "Show on page" (it has already closed): same page highlights the block, switching a hidden variant first; another page navigates there. */
+  private showChangeOnPage(file: ApiFile, hunk: ApiHunk) {
+    if (file.url && normPath(file.url) !== normPath(location.pathname)) {
+      goToChange(file, hunk.index, (t, hk) => this.onChangeNav(t, hk, file), { dir: "forward" });
+      return;
+    }
+    const t = findTarget(document, file.path, hunk);
+    if (!t) return this.flash("Nothing on this page shows that change.", "info");
+    this.showTarget(t);
   }
 
   /** A "+" on a line of a source diff: RIGHT uses the normal flow (suggestions included), LEFT is a comment on a removed line. */
@@ -725,7 +830,7 @@ export class Drawer {
     const d = h("div", "help");
     d.setAttribute("role", "note");
     d.innerHTML =
-      "<div><kbd>j</kbd> / <kbd>k</kbd> next / previous unviewed change</div><div><kbd>v</kbd> toggle viewed for the current change</div><div><kbd>Shift</kbd>+<kbd>V</kbd> toggle the whole file</div><div><kbd>c</kbd> comment on the current change</div><div><kbd>Shift</kbd>+click a block while commenting: extend the line range</div><div>Status chips: <kbd>A</kbd> added · <kbd>M</kbd> modified · <kbd>R</kbd> renamed · <kbd>D</kbd> deleted</div><div><kbd>?</kbd> this help · <kbd>Esc</kbd> closes the innermost panel, then collapses the drawer</div>";
+      "<div><kbd>j</kbd> / <kbd>k</kbd> next / previous unviewed change</div><div><kbd>v</kbd> toggle viewed for the current change</div><div><kbd>Shift</kbd>+<kbd>V</kbd> toggle the whole file</div><div><kbd>c</kbd> comment on the current change</div><div><kbd>Shift</kbd>+click a block while commenting: extend the line range</div><div><kbd>?</kbd> this help · <kbd>Esc</kbd> closes the innermost panel, then collapses the drawer</div>";
     this.layer.append(d);
     this.helpEl = d;
   }
@@ -734,13 +839,20 @@ export class Drawer {
     const s = this.state;
     if (!s) return;
     this.counter.textContent = progressLabel(s.files); // the same function as the panel's bar label
+    const p = computeProgress(s.files);
+    this.railProg.hidden = !p.total;
+    this.railFill.style.height = `${p.total ? Math.round((p.viewed / p.total) * 100) : 0}%`;
+    this.railProg.setAttribute("aria-valuemax", String(p.total));
+    this.railProg.setAttribute("aria-valuenow", String(p.viewed));
+    this.railProg.setAttribute("aria-label", progressLabel(s.files));
+    this.railProg.title = progressLabel(s.files);
     this.prev.disabled = this.next.disabled = !allChanges(s.files).length;
   }
 
   private renderHeader(err?: string) {
     const s = this.state;
     const top = h("div", "bar");
-    top.append(Object.assign(h("span", "title grow"), { textContent: s ? `PR #${s.pr.number}` : "PR review" }), this.collapseBtn);
+    top.append(Object.assign(h("span", "title grow"), { textContent: s ? `PR #${s.pr.number}` : "PR review" }), this.dockBtn, this.collapseBtn);
     this.collapseBtn.title = "Collapse (Esc)";
     this.collapseBtn.setAttribute("aria-label", "Collapse PR review (Esc)");
     this.headerEl.replaceChildren(top);
@@ -760,15 +872,20 @@ export class Drawer {
     meta.title = s.repo;
     const by = h("span", "who-by", "by ");
     by.append(actorLabel({ login: s.prAuthor?.login ?? s.pr.author, avatarUrl: s.prAuthor?.avatarUrl }, 18));
-    const me = h("span", "who-me", "reviewing as ");
+    const me = h("span", "who-me", "as ");
+    me.title = "You are reviewing as this account";
     me.append(actorLabel({ login: s.viewer.login, avatarUrl: s.viewer.avatarUrl }, 18));
-    meta.append(by, me);
-    const badges = h("div", "bar");
+    // "as you" only says something when the reviewer is not the author
+    meta.append(by);
+    if (s.viewer.login !== (s.prAuthor?.login ?? s.pr.author)) meta.append(me);
+    // one line: byline, DRY RUN and progress
+    const badges = h("div", "bar meta-line");
+    badges.append(meta);
     if (s.dryRun) badges.append(Object.assign(h("span", "badge", "DRY RUN"), { title: "Nothing is posted to GitHub" }));
     if (isMock()) badges.append(h("span", "badge mock", "MOCK DATA"));
     this.syncEl.hidden = this.fresh;
     this.syncEl.setAttribute("role", "status");
-    badges.append(this.syncEl);
+    badges.append(this.syncEl, this.counter);
     if (s.drift.indexStale) {
       const st = h("div", "banner err stale");
       st.setAttribute("role", "alert");
@@ -785,14 +902,15 @@ export class Drawer {
         `Local checkout is not at the PR head (local ${s.drift.localHead?.slice(0, 7) ?? "?"}, PR ${s.drift.prHead?.slice(0, 7) ?? "?"}${s.drift.error ? `: ${s.drift.error}` : ""}). Comments are blocked until they match.`,
         Object.assign(h("code"), { textContent: `git fetch origin pull/${s.pr.number}/head\ngit checkout ${s.drift.prHead ?? "FETCH_HEAD"}` }),
       );
-      this.headerEl.append(t, meta, badges, b);
-    } else this.headerEl.append(t, meta, badges);
-    if (!localStorage.getItem(HINT_KEY)) {
+      this.headerEl.append(t, badges, b);
+    } else this.headerEl.append(t, badges);
+    if (this.tipOn && !localStorage.getItem(HINT_KEY)) {
       const tip = h("div", "banner tip");
       tip.setAttribute("role", "status");
       tip.append("Tip: ", Object.assign(h("kbd"), { textContent: "j" }), " / ", Object.assign(h("kbd"), { textContent: "k" }), " move between changes, ", Object.assign(h("kbd"), { textContent: "v" }), " marks viewed, ", Object.assign(h("kbd"), { textContent: "?" }), " lists every shortcut. ");
       tip.append(button("Got it", () => {
         localStorage.setItem(HINT_KEY, "1");
+        this.tipOn = false;
         tip.remove();
       }));
       this.headerEl.append(tip);
@@ -820,7 +938,7 @@ export class Drawer {
     help.setAttribute("aria-label", "Keyboard shortcuts");
     help.addEventListener("click", () => this.toggleHelp());
     seg.append(this.prev, this.next);
-    nav.append(seg, incl, h("span", "grow"), this.counter, help);
+    nav.append(seg, incl, h("span", "grow"), help);
     this.headerEl.append(nav);
     this.updateCounter();
     this.updateSubmit();
@@ -837,14 +955,13 @@ export class Drawer {
     this.bubbles.rebuild();
   }
 
-  /** The PR head moved: diffs loaded for the old head are stale. Forget them and rebuild any that are open. */
+  /** The PR head moved: diffs loaded for the old head are stale. Forget them (an open modal reloads once the new files are in). */
   private noteHead(state: ApiState): boolean {
     const head = this.identityKey(state);
     const moved = !!(this.lastIdentity && head !== this.lastIdentity);
     if (moved) {
       if (this.composer.isOpen) this.composer.headMoved(); // keep the reviewer's text; Save waits for the new index
       this.diffLoader.invalidate();
-      this.panel.disposeDiffs(); // dispose first; the open ones are rebuilt only once the new files are in place
       clearSourceOnly(); // what the old head's pages showed says nothing about the new one
     }
     this.lastIdentity = head;

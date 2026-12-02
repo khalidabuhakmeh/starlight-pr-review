@@ -12,7 +12,7 @@ function isEditable(el: unknown): boolean {
 /** True when a modal dialog (ours or the site's, e.g. Starlight search) is open. */
 export function dialogOpen(doc: Document, shadow?: ShadowRoot): boolean {
   if (doc.querySelector("dialog[open], [role=dialog][aria-modal=true]")) return true;
-  return !!shadow?.querySelector(".modal-wrap, .viewer-wrap");
+  return !!shadow?.querySelector(".modal-wrap, .viewer-wrap, .dm-wrap");
 }
 
 /**

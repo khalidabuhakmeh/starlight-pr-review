@@ -167,10 +167,10 @@ describe("minor fixes", () => {
     expect(d.shadow.querySelector(".composer")!.textContent).toContain("Whole-file comment");
   });
 
-  it("the help lists what the status chips mean", async () => {
+  it("the help no longer decodes letter chips: the chips say Added, Modified, Renamed or Deleted themselves", async () => {
     const d = await mount();
     d.shadow.querySelector<HTMLButtonElement>("button.help-btn")!.click();
-    expect(d.shadow.querySelector(".help")!.textContent).toMatch(/A added · M modified · R renamed · D deleted/);
+    expect(d.shadow.querySelector(".help")!.textContent).not.toMatch(/A added/);
   });
 });
 
@@ -197,10 +197,9 @@ describe("accessibility", () => {
     expect(btn.getAttribute("aria-disabled")).toBe("true");
     expect(btn.getAttribute("aria-label")).toContain("unavailable");
   });
-  it("file status is never colour alone: every chip carries a letter and a name", async () => {
+  it("file status is never colour alone: every chip is a text label", async () => {
     const d = await mount();
     const chip = d.shadow.querySelector(".chip")!;
-    expect(chip.textContent).toBe("M");
-    expect(chip.getAttribute("aria-label")).toBe("Modified");
+    expect(chip.textContent).toBe("Modified");
   });
 });

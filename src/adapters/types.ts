@@ -100,6 +100,13 @@ export interface ClientAdapter {
    * Default: a MutationObserver on the `hidden` attribute of Starlight tab panels (so synced tabs are covered).
    */
   observeVariantChanges?(onChange: () => void): () => void;
+  /**
+   * Make the variant block that contains `el` visible (switch to its variant) so "Show on page" can highlight `el`.
+   * Called for an element that sits inside a block {@link ClientAdapter.hiddenVariantLabel} reported as hidden.
+   * Must be synchronous: the highlight is drawn right after it returns. Does nothing when `el` is not in a hidden variant block.
+   * Default: click the tab that controls the hidden Starlight `<Tabs>` panel around `el`.
+   */
+  revealHiddenVariant?(el: Element): void;
   /** CSS selector of the rendered code lines of a code block. Default `".ec-line"` (Expressive Code). */
   codeLineSelector?: string;
   /**

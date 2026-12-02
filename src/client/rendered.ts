@@ -64,8 +64,16 @@ export function renderedOnPage(root: ParentNode, path: string, hunk: H): boolean
   return hunkRendering(root, path, hunk).state === "visible";
 }
 
-/** Open the closed <details> around a block so a highlight lands on something the reviewer can see. */
+/** Open the closed <details> around a block, and switch a hidden variant (tab) to the one that holds it, so a highlight lands on something the reviewer can see. */
 export function revealAncestors(el: Element | null | undefined) {
+  if (el) {
+    for (let p: Element | null = el; p; p = p.parentElement) {
+      if (clientAdapter().hiddenVariantLabel(p) !== undefined) {
+        clientAdapter().revealHiddenVariant(el);
+        break;
+      }
+    }
+  }
   for (let p = el?.parentElement; p; p = p.parentElement) if (p instanceof HTMLDetailsElement && !p.open) p.open = true;
 }
 

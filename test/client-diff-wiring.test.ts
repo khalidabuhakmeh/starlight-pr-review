@@ -68,23 +68,29 @@ const row = (d: { shadow: ShadowRoot }, i: number) => d.shadow.querySelectorAll<
 const diffBtn = (d: { shadow: ShadowRoot }, i: number) => row(d, i).querySelector<HTMLButtonElement>(".change-diff-btn")!;
 const diffCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes("/diff")).length;
 
-describe("Diff toggle on a change row", () => {
-  it("loads lazily on first open, renders the hunk, caches, and disposes the widget on collapse", async () => {
+const modal = (d: { shadow: ShadowRoot }) => d.shadow.querySelector<HTMLElement>(".dm");
+const closeModal = (d: { shadow: ShadowRoot }) => d.shadow.querySelector<HTMLButtonElement>(".dm .dm-close")!.click();
+
+describe("Diff button on a change row", () => {
+  it("loads lazily on first open, renders the hunk in the modal, caches, and disposes the widget on close", async () => {
     const d = await mount();
     expect(diffCalls()).toBe(0); // nothing is fetched until a diff is asked for
     diffBtn(d, 1).click();
     await flush();
     expect(diffCalls()).toBe(1);
-    expect(row(d, 1).querySelector(".pdv .pdv-row.pdv-add .pdv-text")!.textContent).toBe("new text");
-    diffBtn(d, 1).click(); // collapse
-    expect(row(d, 1).querySelector(".pdv")).toBeNull();
+    expect(modal(d)!.querySelector(".pdv .pdv-row.pdv-add .pdv-text")!.textContent).toBe("new text");
+    expect(row(d, 1).querySelector(".pdv")).toBeNull(); // never inside the drawer row
+    const widget = modal(d)!.querySelector(".pdv")!;
+    closeModal(d);
+    expect(modal(d)).toBeNull();
+    expect(widget.isConnected).toBe(false);
     diffBtn(d, 1).click(); // reopen: from the loader's cache
     await flush();
     expect(diffCalls()).toBe(1);
-    expect(row(d, 1).querySelector(".pdv")).not.toBeNull();
+    expect(modal(d)!.querySelector(".pdv")).not.toBeNull();
   });
 
-  it("tears the widget and the loader down with the drawer", async () => {
+  it("tears the modal and the loader down with the drawer", async () => {
     const d = await mount();
     diffBtn(d, 1).click();
     await flush();
@@ -94,13 +100,13 @@ describe("Diff toggle on a change row", () => {
     drawer = undefined;
   });
 
-  it("a diff that is still loading when its row closes never renders", async () => {
+  it("a diff that is still loading when the modal closes never renders", async () => {
     let release!: (r: Response) => void;
     fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)));
     const d = await mount();
     diffBtn(d, 1).click();
     await flush();
-    diffBtn(d, 1).click();
+    closeModal(d);
     release(new Response(JSON.stringify(diff()), { status: 200 }));
     await flush();
     expect(d.shadow.querySelector(".pdv .pdv-row")).toBeNull();
@@ -111,7 +117,7 @@ describe("Diff toggle on a change row", () => {
     const d = await mount();
     diffBtn(d, 1).click();
     await flush();
-    const note = row(d, 1).querySelector(".pdv-note")!;
+    const note = modal(d)!.querySelector(".pdv-note")!;
     expect(note.textContent).toContain("too large");
     expect(note.querySelector("a")!.getAttribute("href")).toBe("https://github.com/o/r/pull/7/files");
   });
@@ -121,7 +127,7 @@ describe("labels", () => {
   it("Frontmatter with the changed keys, Source only where the page shows nothing, and nothing for rendered changes", async () => {
     const d = await mount();
     expect(row(d, 0).querySelector(".tag-fm")!.textContent).toBe("Frontmatter");
-    expect(row(d, 0).querySelector(".tag-sum")!.textContent).toBe("title, sidebar.order changed");
+    expect(row(d, 0).querySelector(".tag-fm")!.getAttribute("title")).toContain("title, sidebar.order changed");
     expect(row(d, 1).querySelector(".tag")).toBeNull(); // a tagged paragraph covers 5-6
     expect(row(d, 2).querySelector(".tag-src")!.textContent).toBe("Source only");
     expect(row(d, 3).querySelector(".tag-src")!.textContent).toBe("Source only"); // deletion with no block next to it
@@ -135,12 +141,16 @@ describe("navigating to a change the page cannot show", () => {
     for (const i of [0, 2, 3]) {
       link(d, i).click();
       await flush();
-      expect(row(d, i).querySelector(".change-diff-box .pdv")).not.toBeNull();
+      expect(modal(d)!.querySelector(".pdv")).not.toBeNull();
+      expect(row(d, i).querySelector(".pdv")).toBeNull();
+      closeModal(d);
     }
     expect(d.shadow.querySelector(".banner.note")).toBeNull();
     expect(d.shadow.querySelector(".banner.err")).toBeNull();
-    // the diff header keeps the file-level actions
-    const head = row(d, 0).querySelector(".change-diff-head")!;
+    // the modal header keeps the file-level actions
+    link(d, 0).click();
+    await flush();
+    const head = modal(d)!.querySelector(".dm-head")!;
     expect([...head.querySelectorAll("button")].map((b) => b.textContent)).toContain("Comment on the file");
     expect(head.querySelector("a")!.getAttribute("href")).toContain("github.com/o/r/pull/7/files");
   });
@@ -149,7 +159,7 @@ describe("navigating to a change the page cannot show", () => {
     link(d, 1).click();
     await flush();
     expect(d.shadow.querySelector(".hl")).not.toBeNull();
-    expect(row(d, 1).querySelector(".change-diff-box")).toBeNull();
+    expect(modal(d)).toBeNull();
   });
   it("the d shortcut and the change bar's Diff button open the current change's diff", async () => {
     const d = await mount();
@@ -157,12 +167,12 @@ describe("navigating to a change the page cannot show", () => {
     await flush();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true, composed: true }));
     await flush();
-    expect(row(d, 1).querySelector(".change-diff-box .pdv")).not.toBeNull();
-    diffBtn(d, 1).click(); // close
+    expect(modal(d)!.querySelector(".pdv")).not.toBeNull();
+    closeModal(d);
     const bar = [...d.shadow.querySelectorAll<HTMLButtonElement>(".changebar button")].find((b) => b.textContent!.includes("Diff"))!;
     bar.click();
     await flush();
-    expect(row(d, 1).querySelector(".change-diff-box .pdv")).not.toBeNull();
+    expect(modal(d)!.querySelector(".pdv")).not.toBeNull();
   });
 });
 
@@ -247,7 +257,7 @@ describe("the diff cache follows the PR head", () => {
     await d.reloadState();
     await flush();
     expect(diffCalls()).toBe(2);
-    expect(row(d, 1).querySelector(".pdv .pdv-row")).not.toBeNull();
+    expect(modal(d)!.querySelector(".pdv .pdv-row")).not.toBeNull();
   });
   it("the same head keeps the cache", async () => {
     const d = await mount();
@@ -278,10 +288,10 @@ describe("blocks hidden in an inactive tab do not count as rendered", () => {
   it("labels the hunk 'Other version' with the tab, and navigating opens its diff instead of pointing at nothing", async () => {
     const d = await mountWith(HTML);
     expect(row(d, 1).querySelector(".tag-src")!.textContent).toBe("Other version");
-    expect(row(d, 1).querySelector(".tag-sum")!.textContent).toBe("In tab Beta");
+    expect(row(d, 1).querySelector(".tag-src")!.getAttribute("title")).toContain("In tab Beta");
     link(d, 1).click();
     await flush();
-    expect(row(d, 1).querySelector(".change-diff-box .pdv")).not.toBeNull();
+    expect(modal(d)!.querySelector(".pdv")).not.toBeNull();
     expect(d.shadow.querySelector(".hl")).toBeNull();
   });
 
@@ -299,7 +309,7 @@ describe("blocks hidden in an inactive tab do not count as rendered", () => {
     link(d, 1).click();
     await flush();
     expect(d.shadow.querySelector(".hl")).not.toBeNull();
-    expect(row(d, 1).querySelector(".change-diff-box")).toBeNull();
+    expect(modal(d)).toBeNull();
   });
 
   it("a block inside a closed <details> is still rendered, and navigating opens it", async () => {
@@ -347,16 +357,16 @@ describe("a head change never rebuilds diffs from the old hunks", () => {
     diffBtn(d, 1).click();
     await flush();
     expect(row(d, 1).querySelector(".tag")).toBeNull();
-    const old = row(d, 1).querySelector(".pdv")!;
+    const old = modal(d)!.querySelector(".pdv")!;
     const fresh = state("h2");
     Object.assign(fresh.files[0]!.hunks[1]!, { region: "frontmatter", frontmatterKeys: ["description", "date"] });
     api.state.mockResolvedValue(fresh);
     await d.reloadState();
     await flush();
     expect(row(d, 1).querySelector(".tag-fm")!.textContent).toBe("Frontmatter");
-    expect(row(d, 1).querySelector(".tag-sum")!.textContent).toBe("description, date changed");
+    expect(modal(d)!.querySelector(".dm-meta .tag-sum")!.textContent).toBe("description, date changed");
     expect(old.isConnected).toBe(false); // the old widget was disposed
-    expect(row(d, 1).querySelector(".pdv .pdv-row")).not.toBeNull(); // rebuilt from the new load
+    expect(modal(d)!.querySelector(".pdv .pdv-row")).not.toBeNull(); // rebuilt from the new load
     expect(diffCalls()).toBe(2);
   });
 });
@@ -379,7 +389,7 @@ describe("a different PR with the same head SHA", () => {
     const d = await mount();
     diffBtn(d, 1).click();
     await flush();
-    const old = row(d, 1).querySelector(".pdv")!;
+    const old = modal(d)!.querySelector(".pdv")!;
     expect(diffCalls()).toBe(1);
     const other = state("h1"); // identical head
     other.pr.number = 99;
@@ -388,7 +398,7 @@ describe("a different PR with the same head SHA", () => {
     await flush();
     expect(old.isConnected).toBe(false);
     expect(diffCalls()).toBe(2);
-    expect(row(d, 1).querySelector(".pdv .pdv-row")).not.toBeNull();
+    expect(modal(d)!.querySelector(".pdv .pdv-row")).not.toBeNull();
   });
   it("the same base branch moved to another base also counts", async () => {
     const d = await mount();

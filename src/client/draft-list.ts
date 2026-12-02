@@ -1,6 +1,7 @@
 /** The drafts list in the drawer (edit / retry / delete). */
 import type { Draft } from "../shared/types.js";
 import { type ApiError } from "./api.js";
+import { askInline } from "./confirm.js";
 import { button, h } from "./dom.js";
 import { locLabel, rangeLabel, shortPath, type Ctx } from "./ctx.js";
 import { findTarget, normPath } from "./nav.js";
@@ -78,9 +79,9 @@ export class DraftList {
       const acts = h("div", "bar");
       const busy = this.busy.has(d.draftId);
       const edit = button("Edit", () => this.composer.edit(d));
-      const del = button("Delete", () => {
-        if (confirm(`Delete this draft comment on ${locLabel(d.path, d.startLine, d.endLine)}?`)) void this.act(d, () => this.ctx.drafts.remove(d.draftId));
-      });
+      const del = button("Delete", () =>
+        askInline(acts, { message: `Delete this draft comment on ${locLabel(d.path, d.startLine, d.endLine)}?`, confirmLabel: "Delete", onConfirm: () => void this.act(d, () => this.ctx.drafts.remove(d.draftId)) }, del),
+      );
       edit.disabled = del.disabled = busy;
       acts.append(edit);
       if (d.status === "error" || d.status === "local") {
