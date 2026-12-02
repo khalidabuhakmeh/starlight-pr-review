@@ -43,6 +43,8 @@ const HINT_COUNTED_KEY = "pr-review:hint-counted";
 /** The tip is retired after this many sessions even when never dismissed. */
 export const HINT_MAX_SESSIONS = 3;
 const MIN_W = 280;
+/** The most the highlight waits for the page transition to finish. */
+const VT_SETTLE_MS = 120;
 const RAIL_W = 34;
 const DOCK_STYLE_ID = "pr-review-dock-style";
 /** Page-side rules (outside the shadow root) that make room for the docked panel: the page's own width shrinks, and fixed bars stop short of it. */
@@ -1161,7 +1163,8 @@ export class Drawer {
       return this.openDiff(path, hk.index);
     }
     // Wait for the reveal (or its absence): until then the head script owns the scroll position.
-    await ((window as any).__PR_VT__ ?? Promise.resolve());
+    // (the slide is cosmetic: do not sit through all of it, the highlight can appear once it has all but settled)
+    await Promise.race([(window as any).__PR_VT__ ?? Promise.resolve(), new Promise((r) => setTimeout(r, VT_SETTLE_MS))]);
     if (!this.alive) return;
     const t = findGotoTarget(document, g, target);
     if (hk && s.files.find((x) => x.path === path) && (hk.region === "frontmatter" || !renderedOnPage(document, path, hk))) return this.openDiff(path, hk.index);
