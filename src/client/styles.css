@@ -420,3 +420,12 @@ footer.foot { border-top: 1px solid var(--prr-border); }
 .dm-body { padding: 0 24px 24px; }
 .dm-actions .link-btn { font-size: 12px; }
 .dm-stat { font-weight: 500; }
+
+/* ================= scroll-spy: the change the reader is looking at (state is aria-current / data-current; tokens only) ================= */
+li.change[aria-current="true"] { position: relative; background: color-mix(in srgb, var(--prr-accent) 16%, transparent); border-radius: var(--prr-radius-sm); }
+li.change[aria-current="true"]::before { content: ""; position: absolute; left: -8px; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--prr-accent); }
+li.change[aria-current="true"] .change-link { color: var(--prr-text); font-weight: 500; }
+li.section[data-current] > .sec-link, li.section[data-current] > .sec-title { color: var(--prr-text); }
+/* the page's file row keeps its quieter tint */
+li.file.current:has(li.change[aria-current="true"]) > .file-head { background: color-mix(in srgb, var(--prr-accent) 8%, transparent); }
+@media (prefers-reduced-motion: no-preference) { li.change { transition: background-color 120ms ease-out; } }

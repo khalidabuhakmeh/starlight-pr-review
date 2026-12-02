@@ -17,7 +17,7 @@ import { clearPrefetch, prefetchPages } from "./prefetch.js";
 import { createDiffLoader, defaultDiffApi } from "./diff-view.js";
 import { clientAdapter, clientThemeVars } from "./adapter.js";
 import { setContentPrefix } from "./ctx.js";
-import { clearSourceOnly, recordSourceOnly, renderedOnPage, revealAncestors, sourceOnlyIdentity } from "./rendered.js";
+import { clearSourceOnly, hunkRendering, recordSourceOnly, renderedOnPage, revealAncestors, sourceOnlyIdentity } from "./rendered.js";
 import { actorLabel } from "./avatar.js";
 import { ThreadBubbles } from "./bubbles.js";
 import { ThreadStore } from "./threads.js";
@@ -25,6 +25,7 @@ import { ThreadsPanel } from "./threads-panel.js";
 import { remoteHeadings } from "./nav.js";
 import { Panel } from "./panel.js";
 import { DiffModal } from "./diff-modal.js";
+import { changeKey, KeepVisible, ScrollSpy, type SpyBlock } from "./spy.js";
 import { Composer } from "./composer.js";
 import { DraftList } from "./draft-list.js";
 import { DraftStore } from "./drafts.js";
@@ -140,7 +141,16 @@ export class Drawer {
     showOnPage: (file, hunk) => this.showChangeOnPage(file, hunk),
     reserve: () => Math.round(this.aside.getBoundingClientRect().width) || parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380,
     restoreFocus: (p, i) => this.panel.diffButton(p, i),
+    onClose: () => this.spy.resume(),
   });
+  /** Which change the reader is looking at on the rendered page; the drawer marks its row. */
+  private spy = new ScrollSpy({
+    blocks: () => this.spyBlocks(),
+    onCurrent: (key) => this.markCurrentChange(key),
+    paused: () => this.diffModal.isOpen,
+    headerBottom: () => Math.min(200, Math.max(0, document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0)),
+  });
+  private keep?: KeepVisible;
   private syncEl = h("span", "badge sync", "Syncing…");
   private bar = new ChangeBar(this.layer, () => this.visibleRight());
   private includeViewed = sessionStorage.getItem("pr-review:incl-viewed") === "1";
@@ -210,6 +220,7 @@ export class Drawer {
     clearSourceOnly();
     recordSourceOnly(document, this.state.files, sourceOnlyIdentity(this.state));
     this.panel.render(this.state.files);
+    this.spy.rebuild(); // another variant is showing: other blocks count
   };
   private focusList() {
     this.bodyEl.tabIndex = -1;
@@ -501,6 +512,8 @@ export class Drawer {
     this.threadsPanel.dispose();
     this.threads.dispose();
     this.highlighter.dispose();
+    this.spy.dispose();
+    this.keep?.dispose();
     this.diffModal.dispose();
     this.composer.destroy();
     this.submitDlg.destroy();
@@ -514,6 +527,8 @@ export class Drawer {
     if (!this.alive) return;
     if (t) {
       this.announceChange();
+      const cur = readCursor();
+      if (cur && this.state?.files.some((f) => f.path === cur.path && f.url && normPath(f.url) === normPath(location.pathname))) this.spy.setCurrent(changeKey(cur.path, cur.hunkIndex));
       revealAncestors(t.el); // before the highlight: a hidden tab or a closed <details> has no box to draw around
       this.highlighter.show(t, 4500, scroll);
       this.showBar(t);
@@ -543,6 +558,37 @@ export class Drawer {
     const name = f.title ?? f.path.split("/").pop();
     const where = hk.newEnd < hk.newStart ? `lines removed after line ${hk.removed[0]?.afterNewLine ?? hk.newEnd}` : hk.newStart === hk.newEnd ? `line ${hk.newStart}` : `lines ${hk.newStart}–${hk.newEnd}`;
     this.liveEl.textContent = `Change ${i + 1} of ${list.length}, ${name}, ${where}${hk.viewed ? ", viewed" : ""}`;
+  }
+
+  /** The visible rendered blocks of this page's changes, one per element, in document order. Blocks of hidden variants do not count. */
+  private spyBlocks(): SpyBlock[] {
+    const s = this.state;
+    if (!s) return [];
+    const seen = new Set<Element>();
+    const out: SpyBlock[] = [];
+    for (const f of s.files) {
+      if (!f.isPage || !f.url || normPath(f.url) !== normPath(location.pathname)) continue;
+      for (const h of f.hunks) {
+        if (h.region === "frontmatter" || hunkRendering(document, f.path, h).state !== "visible") continue;
+        const t = findTarget(document, f.path, h);
+        if (!t || seen.has(t.el) || t.el.getClientRects().length === 0) continue;
+        seen.add(t.el);
+        out.push({ key: changeKey(f.path, h.index), el: t.el });
+      }
+    }
+    return out.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  }
+
+  /** Mark the current change's row (aria-current, no announcement) and keep it in view unless the reader is using the drawer. */
+  private markCurrentChange(key: string | null) {
+    if (!this.alive) return;
+    if (!key) return this.panel.setCurrentChange(null);
+    const i = key.indexOf("\u0000");
+    this.panel.setCurrentChange(key.slice(0, i), Number(key.slice(i + 1)));
+    const row = this.panel.currentRow();
+    if (!row) return; // its file is collapsed: only the file row stays tinted; nothing is expanded for the reader
+    this.keep ??= new KeepVisible(this.bodyEl, this.aside, () => !!this.shadow.activeElement && this.aside.contains(this.shadow.activeElement));
+    this.keep.reveal(row);
   }
 
   /** Neutral (not an error): the change exists, but this page has no block to point at. Offer the next step. */
@@ -749,6 +795,7 @@ export class Drawer {
     }
     const t = findTarget(document, file.path, hunk);
     if (!t) return this.flash("Nothing on this page shows that change.", "info");
+    this.spy.setCurrent(changeKey(file.path, hunk.index)); // before the scroll: the spy carries on from here
     this.showTarget(t);
   }
 
@@ -985,6 +1032,7 @@ export class Drawer {
     this.updateCounter();
     this.list.render();
     this.bubbles.rebuild();
+    this.spy.rebuild();
   }
 
   /** The PR head moved: diffs loaded for the old head are stale. Forget them (an open modal reloads once the new files are in). */

@@ -35,6 +35,8 @@ export interface DiffModalDeps {
   reserve(): number;
   /** Where focus goes when the opener is gone (its row was re-rendered). */
   restoreFocus?(path: string, hunkIndex: number): HTMLElement | null;
+  /** The modal closed (after focus went back). */
+  onClose?(): void;
 }
 
 let seq = 0;
@@ -215,6 +217,7 @@ export class DiffModal {
       window.setTimeout(() => wrap.remove(), 140);
     }
     back?.focus();
+    this.d.onClose?.();
   }
 
   dispose() {

@@ -235,6 +235,27 @@ export class Panel {
     this.deps.openDiff?.(path, hunkIndex, this.diffButton(path, hunkIndex) ?? undefined);
   }
 
+  /** The change the reader is looking at (scroll-spy or navigation): marked with aria-current, never announced. */
+  private curChange: { path: string; hunkIndex: number } | null = null;
+  setCurrentChange(path: string | null, hunkIndex = 0) {
+    this.curChange = path === null ? null : { path, hunkIndex };
+    this.markCurrent();
+  }
+  /** The row of the current change, when its file is expanded (a collapsed file only shows its own, page-level, tint). */
+  currentRow(): HTMLElement | null {
+    return this.root.querySelector<HTMLElement>('li.change[aria-current="true"]');
+  }
+  private markCurrent() {
+    const c = this.curChange;
+    for (const li of this.root.querySelectorAll<HTMLElement>("li.change[data-hunk]")) {
+      const on = !!c && li.dataset.path === c.path && li.dataset.hunk === String(c.hunkIndex);
+      if (on) li.setAttribute("aria-current", "true");
+      else li.removeAttribute("aria-current");
+      li.toggleAttribute("data-current", on);
+    }
+    for (const sec of this.root.querySelectorAll<HTMLElement>("li.section")) sec.toggleAttribute("data-current", !!sec.querySelector('li.change[aria-current="true"]'));
+  }
+
   /** The Diff button of one change row (the modal's focus goes back to it). */
   diffButton(path: string, hunkIndex: number): HTMLElement | null {
     return this.root.querySelector(`button.change-diff-btn[data-path="${CSS.escape(path)}"][data-hunk="${hunkIndex}"]`);
@@ -326,6 +347,7 @@ export class Panel {
     if (this.ui.viewedOpen && !toggle.hidden) frag.append(this.groupedList(viewed, "viewed"));
     this.lists.replaceChildren(frag);
     this.pruneWidgets(new Set([...this.lists.querySelectorAll<HTMLElement>("li.file[data-path]")].map((li) => li.dataset.path!)));
+    this.markCurrent();
     if (sc && top) sc.scrollTop = top;
     else if (this.first && this.current >= 0) {
       // first open: centre the current page instead of leaving it at the bottom edge
@@ -426,6 +448,7 @@ export class Panel {
       tw.addEventListener("click", () => {
         this.toggleIn(list, f.path);
         li.replaceWith(this.row(f, isCurrent, bucket));
+        this.markCurrent();
       });
       head.classList.add("clickable");
       head.addEventListener("click", (e) => {
@@ -482,6 +505,8 @@ export class Panel {
       const cl = el("ul", "changes");
       for (const c of g.changes) {
         const item = el("li", "change");
+        item.dataset.path = f.path;
+        item.dataset.hunk = String(c.hunk.index);
         const b = el("button", "change-link", c.label);
         b.type = "button";
         b.dataset.hunk = String(c.hunk.index);
