@@ -70,6 +70,7 @@ export class ChangeBar {
       if (!a.isViewed()) bar.append(button("Next unviewed", () => a.next()));
     }
     const x = button("", () => this.hide());
+    x.classList.add("cb-x");
     x.append(icon("close"));
     bar.append(x);
     bar.lastElementChild!.setAttribute("aria-label", "Dismiss");
