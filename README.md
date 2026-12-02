@@ -59,12 +59,38 @@ It fetches the PR head, adds a throwaway git worktree under `~/.cache/pr-review`
 | `--refresh` | Re-fetch the PR head and reset the worktree to it. |
 | `--dry-run` | The plugin never writes to GitHub (sets `PR_REVIEW_DRY_RUN=1`). See the security model. |
 | `--allow-untrusted-code` | Allow a PR that fails the trust gate, after confirmation. |
+| `--repo-config-from=pr\|local` | Which copy of the [repo config](#cli-repo-config) to load. Default `pr`. `local` uses the file from your checkout. |
+| `--no-repo-config` | Do not load any repo config. |
 | `--ignore-lock` | Accepted for compatibility; `astro dev` is always started with `--ignore-lock`. |
 | `--print-only` | Print every command without running it. |
 | `--clean <n>` | Remove the worktree and fetched ref of PR `n`. |
 | `-h`, `--help` | Show help. |
 
 Environment: `PR_REVIEW_REPO` (same as `--repo`), `PR_REVIEW_CACHE` (worktree cache, default `~/.cache/pr-review`), `PR_REVIEW_ALLOW_UNTRUSTED` (confirmation without a terminal), `GH_HOST`. The CLI sets `PR_REVIEW_PR` and `PR_REVIEW_REPO` for the dev server.
+
+<a id="cli-repo-config"></a>
+#### Repo config for CLI runs
+
+To give the CLI your adapter without wiring the plugin into `astro.config`, add a file named exactly `starlight-pr-review.config.mjs` (or `.js`, `.mts`, `.ts`) to the site directory. Its default export holds the plugin options the CLI honours, `adapter` and `sidebar`:
+
+```js
+// docs/starlight-pr-review.config.mjs
+import { myAdapter } from "./src/review/adapter.mjs";
+
+export default {
+  adapter: myAdapter,
+};
+```
+
+The generated `astro.review.config.mjs` imports this file and passes it to `prReview(...)`. If your own `astro.config` already registers the plugin, that registration (and its adapter) still wins and the CLI's stays inert. Other file names are ignored, and two candidate files in one directory is an error.
+
+**This file is code and runs as you**, so it is treated like the PR's own code:
+
+- **Default (`--repo-config-from=pr`):** the PR's copy is used, only when the PR passed the trust gate (same-repo branch, or an `OWNER`, `MEMBER` or `COLLABORATOR` author), or you explicitly allowed it with `--allow-untrusted-code`. A PR that fails the gate is refused before anything is read.
+- **`--repo-config-from=local`:** your checkout's copy is used instead, whatever the PR contains. This is the safe choice for an untrusted PR you still want to review: the PR's own file is never loaded. (The PR's `astro.config` and components still run, so keep reading the security model.) The local file is imported in place by absolute file URL, not copied: nothing is written, its relative imports and packages resolve from your checkout, and the hash printed is of the file that runs.
+- **`--no-repo-config`:** load no repo config at all.
+- The CLI always prints the file it uses before starting the server, with its path relative to the repo, which copy it is, and its sha256: `repo config: docs/starlight-pr-review.config.mjs (PR copy) sha256 <hex>`.
+- A symlink at the file or at any parent directory is refused. Changes to the file in a PR are also listed in the "changes build or runtime code" notice.
 
 ### Integration: review your own branch
 
