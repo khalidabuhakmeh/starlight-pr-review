@@ -216,12 +216,11 @@ export function renderBinaryPreview(file: ApiFile, deps: BlobPreviewDeps): HTMLE
 
   const meta = el("div", "pbp-meta");
   const line = el("div", "pbp-line");
-  line.append(el("span", `pbp-badge pbp-${file.status}`, STATUS_LABEL[file.status] ?? file.status));
+  // the row above already says Added / Modified / Deleted; the card carries only what the row does not: sizes
   const sizes = sizeText(file);
   if (sizes) line.append(el("span", "pbp-sizes", sizes));
   const delta = sizeDelta(bin?.baseBytes, bin?.headBytes);
-  if (delta && file.status !== "added" && file.status !== "removed") line.append(el("span", "pbp-delta", delta));
-  meta.append(line);
+  if (delta && delta !== "no size change" && file.status !== "added" && file.status !== "removed") line.append(el("span", "pbp-delta", delta));
 
   if (bin?.usedOn?.length) {
     const used = el("div", "pbp-used");
@@ -255,14 +254,19 @@ export function renderBinaryPreview(file: ApiFile, deps: BlobPreviewDeps): HTMLE
       });
       used.append(more);
     }
-    meta.append(used);
+    line.append(used); // sizes and "Used on" share one line
   }
+  if (line.childElementCount) meta.append(line);
 
   const actions = el("div", "pbp-actions");
   if (isImage) actions.append(btn("Compare", "pbp-btn", open));
-  actions.append(btn("Comment on this file", "pbp-btn", () => deps.onComment(file.path)));
+  const comment = btn("Comment", "pbp-btn", () => deps.onComment(file.path));
+  comment.title = "Comment on this file";
+  comment.setAttribute("aria-label", `Comment on ${name}`);
+  actions.append(comment);
   if (!isImage || file.diffUrl) {
-    const gh = el("a", "pbp-btn pbp-gh", "View on GitHub");
+    const gh = el("a", "pbp-btn pbp-gh", "GitHub");
+    gh.title = "View on GitHub";
     if (/^https:\/\/github\.com\//.test(file.diffUrl)) {
       gh.href = file.diffUrl;
       gh.target = "_blank";
@@ -734,24 +738,27 @@ export const BLOB_PREVIEW_CSS = `
 .pbp-removed { background: color-mix(in srgb, var(--sl-color-red, #d4443c) 22%, transparent); }
 .pbp-modified, .pbp-renamed, .pbp-changed, .pbp-copied { background: color-mix(in srgb, var(--sl-color-orange, #c9822b) 22%, transparent); }
 
-.pbp { display: flex; gap: 12px; align-items: flex-start; padding: 10px; border-radius: 12px; background: var(--sl-color-gray-6, #f1f2f6); border: 1px solid var(--sl-color-hairline, #8884); }
-.pbp-thumb { flex: none; width: 72px; height: 72px; padding: 4px; border-radius: 12px; border: 1px solid var(--sl-color-hairline, #8884); cursor: pointer; overflow: hidden; display: grid; place-items: center; color: inherit; ${checker("10px")} }
-.pbp-thumb:hover { border-color: var(--sl-color-accent, #4b6bfb); }
-.pbp-thumb.pbp-failed::after { content: "?"; font-weight: 700; color: var(--sl-color-gray-3, #666); }
+.pbp { display: flex; gap: 8px; align-items: center; padding: 4px 0 4px 24px; }
+.pbp-thumb { flex: none; width: 40px; height: 40px; padding: 2px; border-radius: 6px; border: 0; background-color: var(--prr-surface-2); cursor: pointer; overflow: hidden; display: grid; place-items: center; color: inherit; ${checker("8px")} }
+.pbp-thumb:hover { background-color: var(--prr-surface-2); outline: 2px solid color-mix(in srgb, var(--prr-accent) 40%, transparent); }
+.pbp-thumb.pbp-failed::after { content: "?"; font-weight: 700; color: var(--prr-muted); }
 .pbp-img { max-width: 100%; max-height: 100%; object-fit: contain; }
-.pbp-tile { flex: none; width: 72px; height: 72px; display: grid; place-items: center; border-radius: 12px; background: var(--sl-color-gray-5, #d8dbe3); font-weight: 700; font-size: 13px; letter-spacing: 0.04em; color: var(--sl-color-gray-2, #444); }
-.pbp-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 8px; }
-.pbp-line { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-variant-numeric: tabular-nums; }
-.pbp-delta { color: var(--sl-color-gray-3, #5a5f6b); }
-.pbp-used { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
-.pbp-used-label { color: var(--sl-color-gray-3, #5a5f6b); }
-.pbp-used-list { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; padding: 0; list-style: none; }
-.pbp-link { color: var(--sl-color-text-accent, #3b55d9); text-underline-offset: 3px; }
-.pbp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.pbp-btn, .pbp-more, .pbv-btn { font: inherit; min-height: 32px; padding: 4px 12px; border-radius: 12px; border: 1px solid var(--sl-color-hairline, #8884); background: var(--sl-color-bg, #fff); color: inherit; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
-.pbp-more { min-height: 24px; padding: 0 8px; }
-.pbp-btn:hover, .pbp-more:hover, .pbv-btn:hover { border-color: var(--sl-color-accent, #4b6bfb); }
-.pbp button:focus-visible, .pbp a:focus-visible, .pbv button:focus-visible, .pbv a:focus-visible, .pbv [tabindex]:focus-visible, .pbv input:focus-visible, .pbd [tabindex]:focus-visible { outline: 2px solid var(--sl-color-accent, #4b6bfb); outline-offset: 2px; }
+.pbp-tile { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 6px; background: var(--prr-surface-2); font-weight: 500; font-size: 11px; letter-spacing: 0.04em; color: var(--prr-muted); }
+.pbp-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.pbp-line { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; font-variant-numeric: tabular-nums; color: var(--prr-muted); }
+.pbp-delta { color: var(--prr-muted); }
+.pbp-used { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
+.pbp-used-label { color: var(--prr-muted); }
+.pbp-used-list { display: flex; flex-wrap: wrap; gap: 0 8px; margin: 0; padding: 0; list-style: none; }
+.pbp-link { color: var(--sl-color-text-accent, var(--prr-accent)); text-underline-offset: 3px; }
+.pbp-actions { display: flex; flex-wrap: wrap; gap: 0 4px; align-items: baseline; }
+.pbp-actions > * + *::before { content: "·"; color: var(--prr-muted); margin-right: 4px; }
+.pbp-btn, .pbp-more, .pbv-btn { font: inherit; min-height: 24px; padding: 0 2px; border: 0; background: none; color: var(--sl-color-text-accent, var(--prr-accent)); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; border-radius: 4px; }
+.pbp-btn:hover, .pbp-more:hover { text-decoration: underline; text-underline-offset: 3px; background: var(--prr-surface-2); }
+.pbv-btn { min-height: 32px; padding: 4px 12px; border: 1px solid var(--prr-border); border-radius: 12px; background: var(--sl-color-bg, #fff); color: inherit; }
+.pbv-btn:hover { border-color: var(--prr-accent); }
+.pbp-more { min-height: 20px; }
+.pbp button:focus-visible, .pbp a:focus-visible, .pbv button:focus-visible, .pbv a:focus-visible, .pbv [tabindex]:focus-visible, .pbv input:focus-visible, .pbd [tabindex]:focus-visible { outline: 2px solid var(--prr-accent, var(--sl-color-accent, #4b6bfb)); outline-offset: 2px; }
 
 .pbv-overlay { position: fixed; inset: 0; z-index: 2147483002; display: grid; place-items: center; background: color-mix(in srgb, #000 55%, transparent); pointer-events: auto; padding: 24px; }
 .pbv-panel { width: min(1100px, 100%); height: min(760px, 100%); background: var(--sl-color-bg, #fff); border-radius: 12px; border: 1px solid var(--sl-color-hairline, #8884); overflow: hidden; display: flex; }

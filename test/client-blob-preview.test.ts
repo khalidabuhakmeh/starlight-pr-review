@@ -55,20 +55,20 @@ describe("renderBinaryPreview", () => {
     expect(deps.api.blob).toHaveBeenCalledWith(P, "head", expect.anything());
     img.dispatchEvent(new Event("load"));
     expect(revoked).toEqual(["blob:test/1"]);
-    expect(row.textContent).toContain("Modified");
+    expect(row.textContent).not.toContain("Modified"); // the row above says it; the card does not repeat it
     expect(row.textContent).toContain("1.0 KB → 2.0 KB");
     expect(row.textContent).toContain("+1.0 KB");
     const link = row.querySelector<HTMLAnchorElement>(".pbp-link")!;
     link.click();
     expect(deps.onNavigate).toHaveBeenCalledWith("/x/page/", "src/content/docs/x/page.md", 7);
-    [...row.querySelectorAll("button")].find((b) => b.textContent === "Comment on this file")!.click();
+    [...row.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith("Comment on"))!.click();
     expect(deps.onComment).toHaveBeenCalledWith(P);
   });
   it("a deleted image previews its base version", async () => {
     const row = renderBinaryPreview(file({ status: "removed", binary: { kind: "image", baseBytes: 10 } }), deps);
     await tick();
     expect(deps.api.blob).toHaveBeenCalledWith(P, "base", expect.anything());
-    expect(row.textContent).toContain("Deleted");
+    expect(row.textContent).not.toContain("Deleted");
   });
   it("other binaries get type, size and a GitHub link, and no fetch", async () => {
     const row = renderBinaryPreview(file({ path: "a/b/font.woff2", status: "added", binary: { kind: "other", headBytes: 4096 } }), deps);

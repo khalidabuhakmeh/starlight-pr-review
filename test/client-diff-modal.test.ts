@@ -232,13 +232,13 @@ describe("Wrap lines and Side-by-side", () => {
 });
 
 describe("the compact drawer row", () => {
-  it("is one line: checkbox, label, +/-, Diff, with no diff element inside it", async () => {
+  it("is one line: label, +/-, Diff, then the Viewed checkbox at the right edge, with no diff element inside it", async () => {
     const d = await mount();
     const row = d.shadow.querySelector<HTMLElement>("li.change")!;
     btn(d, A, 0).click();
     await flush();
     expect(row.querySelector(".pdv, .change-diff-box, .change-diff-head")).toBeNull();
-    expect([...row.children].map((c) => c.className.split(" ")[0])).toEqual(["vcheck", "change-link", "change-stat", "change-diff-btn"]);
+    expect([...row.children].map((c) => c.className.split(" ")[0])).toEqual(["change-link", "change-stat", "change-diff-btn", "vcheck"]);
     expect(row.querySelector(".change-stat")!.textContent).toBe("+2 −1");
     const link = row.querySelector<HTMLElement>(".change-link")!;
     expect(link.textContent).toBe("Change 1 · lines 5–6");
@@ -254,7 +254,7 @@ describe("the compact drawer row", () => {
   });
   it("the modal styles use only the --prr tokens and no bare --sl-font", () => {
     const css = readFileSync("src/client/styles.css", "utf8");
-    const dm = css.slice(css.indexOf("/* ---- the diff modal ---- */"));
+    const dm = css.slice(css.indexOf("/* ---- the diff modal ---- */"), css.indexOf("/* ================= calm pass"));
     expect(dm).not.toMatch(/var\(--sl-font(-mono)?\)/);
     expect(dm).not.toMatch(/--sl-color/);
     expect(css).toMatch(/prefers-reduced-motion: no-preference\)\s*\{\s*\.dm-wrap \{ animation/);

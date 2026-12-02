@@ -61,7 +61,7 @@ afterEach(() => {
   drawer = undefined;
   vi.unstubAllGlobals();
 });
-const commentBtn = (d: { shadow: ShadowRoot }) => [...row(d, IMG).querySelectorAll<HTMLButtonElement>(".pbp-actions button")].find((b) => b.textContent === "Comment on this file")!;
+const commentBtn = (d: { shadow: ShadowRoot }) => [...row(d, IMG).querySelectorAll<HTMLButtonElement>(".pbp-actions button")].find((b) => b.getAttribute("aria-label")?.startsWith("Comment on") === true)!;
 const row = (d: { shadow: ShadowRoot }, path: string) => d.shadow.querySelector<HTMLElement>(`li.file[data-path="${path}"]`)!;
 
 describe("non-page rows", () => {

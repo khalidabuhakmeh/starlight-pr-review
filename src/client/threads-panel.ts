@@ -94,6 +94,11 @@ export class ThreadsPanel {
     if (this.disposed) return;
     const { store } = this.d;
     const state = this.d.getState();
+    if (store.status === "ready" && !store.threads().length) {
+      // an empty section is not an accordion: one muted line
+      this.root.replaceChildren(h("div", "meta threads-none", "No review threads on this PR yet."));
+      return;
+    }
     const n = store.unresolved();
     const head = button(`${this.open ? "▾" : "▸"} Threads${store.status === "ready" ? ` (${n} unresolved)` : ""}`, () => {
       this.open = !this.open;

@@ -145,8 +145,11 @@ export class Drawer {
   private includeViewed = sessionStorage.getItem("pr-review:incl-viewed") === "1";
   private unKeys?: () => void;
   private helpEl?: HTMLElement;
-  private prev = h("button", "", "Prev");
-  private next = h("button", "", "Next");
+  private prev = h("button", "", "↑");
+  private next = h("button", "", "↓");
+  /** Thin progress under the byline (the panel keeps its own, screen-reader-only, copy of the full label). */
+  private hbar = h("div", "hbar");
+  private hfill = h("div", "hbar-fill");
   private counter = h("span", "meta");
   private collapseBtn = h("button", "", "»");
   private railBtn = h("button", "", "«");
@@ -831,6 +834,16 @@ export class Drawer {
     d.setAttribute("role", "note");
     d.innerHTML =
       "<div><kbd>j</kbd> / <kbd>k</kbd> next / previous unviewed change</div><div><kbd>v</kbd> toggle viewed for the current change</div><div><kbd>Shift</kbd>+<kbd>V</kbd> toggle the whole file</div><div><kbd>c</kbd> comment on the current change</div><div><kbd>Shift</kbd>+click a block while commenting: extend the line range</div><div><kbd>?</kbd> this help · <kbd>Esc</kbd> closes the innermost panel, then collapses the drawer</div>";
+    const incl = h("label", "opt");
+    const cb = h("input");
+    cb.type = "checkbox";
+    cb.checked = this.includeViewed;
+    cb.addEventListener("change", () => {
+      this.includeViewed = cb.checked;
+      sessionStorage.setItem("pr-review:incl-viewed", cb.checked ? "1" : "0");
+    });
+    incl.append(cb, "Include viewed changes when stepping with j / k");
+    d.append(incl);
     this.layer.append(d);
     this.helpEl = d;
   }
@@ -838,8 +851,16 @@ export class Drawer {
   private updateCounter() {
     const s = this.state;
     if (!s) return;
-    this.counter.textContent = progressLabel(s.files); // the same function as the panel's bar label
     const p = computeProgress(s.files);
+    this.counter.textContent = `${p.viewed}/${p.total} viewed`; // the full label (progressLabel) is the tooltip and the accessible name
+    this.counter.title = progressLabel(s.files);
+    this.counter.setAttribute("aria-label", progressLabel(s.files));
+    this.hfill.style.width = `${p.total ? Math.round((p.viewed / p.total) * 100) : 0}%`;
+    this.hbar.setAttribute("role", "progressbar");
+    this.hbar.setAttribute("aria-label", "Changes viewed");
+    this.hbar.setAttribute("aria-valuemin", "0");
+    this.hbar.setAttribute("aria-valuemax", String(p.total));
+    this.hbar.setAttribute("aria-valuenow", String(p.viewed));
     this.railProg.hidden = !p.total;
     this.railFill.style.height = `${p.total ? Math.round((p.viewed / p.total) * 100) : 0}%`;
     this.railProg.setAttribute("aria-valuemax", String(p.total));
@@ -851,10 +872,36 @@ export class Drawer {
 
   private renderHeader(err?: string) {
     const s = this.state;
-    const top = h("div", "bar");
-    top.append(Object.assign(h("span", "title grow"), { textContent: s ? `PR #${s.pr.number}` : "PR review" }), this.dockBtn, this.collapseBtn);
+    // line 1: "PR #5 · title" (a link, underlined on hover only) and the controls
+    const top = h("div", "bar head-line");
+    const title = h("span", "title grow");
+    if (s) {
+      title.append(`PR #${s.pr.number} · `);
+      const a = h("a", "pr-link", s.pr.title);
+      a.href = s.pr.url;
+      a.target = "_blank";
+      a.rel = "noreferrer noopener";
+      a.title = s.pr.title;
+      title.append(a);
+    } else title.textContent = "PR review";
+    this.prev.title = "Previous unviewed change (k)";
+    this.next.title = "Next unviewed change (j)";
+    this.prev.setAttribute("aria-label", "Previous unviewed change");
+    this.next.setAttribute("aria-label", "Next unviewed change");
+    this.prev.setAttribute("aria-keyshortcuts", "k");
+    this.next.setAttribute("aria-keyshortcuts", "j");
+    const seg = h("div", "seg");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Move between changes");
+    seg.append(this.prev, this.next);
+    const help = h("button", "help-btn", "?");
+    help.type = "button";
+    help.title = "Keyboard shortcuts and options (?)";
+    help.setAttribute("aria-label", "Keyboard shortcuts");
+    help.addEventListener("click", () => this.toggleHelp());
     this.collapseBtn.title = "Collapse (Esc)";
     this.collapseBtn.setAttribute("aria-label", "Collapse PR review (Esc)");
+    top.append(title, seg, help, this.dockBtn, this.collapseBtn);
     this.headerEl.replaceChildren(top);
     if (err) {
       const b = h("div", "banner err", err);
@@ -862,30 +909,30 @@ export class Drawer {
       this.headerEl.append(b);
     }
     if (!s) return;
-    const t = h("div", "title");
-    const a = h("a", "", s.pr.title);
-    a.href = s.pr.url;
-    a.target = "_blank";
-    a.rel = "noreferrer noopener";
-    t.append(a);
+    // line 2: "@author · Dry run · 0/19 viewed"
     const meta = h("div", "meta who");
     meta.title = s.repo;
-    const by = h("span", "who-by", "by ");
-    by.append(actorLabel({ login: s.prAuthor?.login ?? s.pr.author, avatarUrl: s.prAuthor?.avatarUrl }, 18));
-    const me = h("span", "who-me", "as ");
-    me.title = "You are reviewing as this account";
-    me.append(actorLabel({ login: s.viewer.login, avatarUrl: s.viewer.avatarUrl }, 18));
-    // "as you" only says something when the reviewer is not the author
+    const author = s.prAuthor?.login ?? s.pr.author;
+    const by = h("span", "who-by");
+    by.append(actorLabel({ login: author, avatarUrl: s.prAuthor?.avatarUrl }, 16));
     meta.append(by);
-    if (s.viewer.login !== (s.prAuthor?.login ?? s.pr.author)) meta.append(me);
-    // one line: byline, DRY RUN and progress
-    const badges = h("div", "bar meta-line");
-    badges.append(meta);
-    if (s.dryRun) badges.append(Object.assign(h("span", "badge", "DRY RUN"), { title: "Nothing is posted to GitHub" }));
-    if (isMock()) badges.append(h("span", "badge mock", "MOCK DATA"));
+    // "as you" only says something when the reviewer is not the author, and only as a tooltip
+    if (s.viewer.login !== author) {
+      const me = h("span", "who-me");
+      me.title = `You are reviewing as @${s.viewer.login}`;
+      me.append(actorLabel({ login: s.viewer.login, avatarUrl: s.viewer.avatarUrl }, 16));
+      me.querySelector(".actor-login")?.classList.add("sr-only");
+      meta.append(me);
+    }
+    const line = h("div", "bar meta-line");
+    line.append(meta);
+    if (s.dryRun) line.append(Object.assign(h("span", "dry", "Dry run"), { title: "Nothing is posted to GitHub" }));
+    if (isMock()) line.append(h("span", "dry mock", "Mock data"));
     this.syncEl.hidden = this.fresh;
     this.syncEl.setAttribute("role", "status");
-    badges.append(this.syncEl, this.counter);
+    line.append(this.syncEl, this.counter);
+    this.hbar.replaceChildren(this.hfill);
+    this.headerEl.append(line, this.hbar);
     if (s.drift.indexStale) {
       const st = h("div", "banner err stale");
       st.setAttribute("role", "alert");
@@ -902,44 +949,25 @@ export class Drawer {
         `Local checkout is not at the PR head (local ${s.drift.localHead?.slice(0, 7) ?? "?"}, PR ${s.drift.prHead?.slice(0, 7) ?? "?"}${s.drift.error ? `: ${s.drift.error}` : ""}). Comments are blocked until they match.`,
         Object.assign(h("code"), { textContent: `git fetch origin pull/${s.pr.number}/head\ngit checkout ${s.drift.prHead ?? "FETCH_HEAD"}` }),
       );
-      this.headerEl.append(t, badges, b);
-    } else this.headerEl.append(t, badges);
+      this.headerEl.append(b);
+    }
     if (this.tipOn && !localStorage.getItem(HINT_KEY)) {
+      // one muted line, retired by ×, or after 3 sessions
       const tip = h("div", "banner tip");
       tip.setAttribute("role", "status");
-      tip.append("Tip: ", Object.assign(h("kbd"), { textContent: "j" }), " / ", Object.assign(h("kbd"), { textContent: "k" }), " move between changes, ", Object.assign(h("kbd"), { textContent: "v" }), " marks viewed, ", Object.assign(h("kbd"), { textContent: "?" }), " lists every shortcut. ");
-      tip.append(button("Got it", () => {
+      const k = (t: string) => Object.assign(h("kbd"), { textContent: t });
+      tip.append(h("span", "grow"), "");
+      tip.firstElementChild!.append(k("j"), " ", k("k"), " move between changes · ", k("v"), " viewed · ", k("?"), " help");
+      const x = button("×", () => {
         localStorage.setItem(HINT_KEY, "1");
         this.tipOn = false;
         tip.remove();
-      }));
+      }, "x");
+      x.title = "Dismiss";
+      x.setAttribute("aria-label", "Dismiss tip");
+      tip.append(x);
       this.headerEl.append(tip);
     }
-    const nav = h("div", "bar");
-    const incl = h("label", "opt");
-    const cb = h("input");
-    cb.type = "checkbox";
-    cb.checked = this.includeViewed;
-    cb.addEventListener("change", () => {
-      this.includeViewed = cb.checked;
-      sessionStorage.setItem("pr-review:incl-viewed", cb.checked ? "1" : "0");
-    });
-    incl.append(cb, "include viewed");
-    const seg = h("div", "seg");
-    seg.setAttribute("role", "group");
-    seg.setAttribute("aria-label", "Move between changes");
-    this.prev.title = "Previous unviewed change (k)";
-    this.next.title = "Next unviewed change (j)";
-    this.prev.setAttribute("aria-keyshortcuts", "k");
-    this.next.setAttribute("aria-keyshortcuts", "j");
-    const help = h("button", "help-btn", "?");
-    help.type = "button";
-    help.title = "Keyboard shortcuts (?)";
-    help.setAttribute("aria-label", "Keyboard shortcuts");
-    help.addEventListener("click", () => this.toggleHelp());
-    seg.append(this.prev, this.next);
-    nav.append(seg, incl, h("span", "grow"), help);
-    this.headerEl.append(nav);
     this.updateCounter();
     this.updateSubmit();
   }
