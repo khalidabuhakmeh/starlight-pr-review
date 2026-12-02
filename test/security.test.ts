@@ -86,7 +86,8 @@ describe("exec", () => {
     const f = writeBodyFile("hello", { root });
     expect(f.path.startsWith(join(root, ".astro/pr-review/tmp"))).toBe(true);
     expect(readFileSync(f.path, "utf8")).toBe("hello");
-    expect(statSync(f.path).mode & 0o777).toBe(0o600);
+    // POSIX modes are not enforced on Windows (files report 0o666); the cleanup assertions below still run there.
+    if (process.platform !== "win32") expect(statSync(f.path).mode & 0o777).toBe(0o600);
     f.dispose();
     expect(existsSync(f.path)).toBe(false);
   });

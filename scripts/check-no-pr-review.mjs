@@ -48,7 +48,7 @@ export function scanDir(dir) {
     if (ext === ".html" || ext === ".htm") matches = scanHtml(fs.readFileSync(file, "utf8"));
     else if (CODE_EXT.has(ext)) matches = hits(TOKEN, fs.readFileSync(file, "utf8"));
     else continue;
-    if (matches.length) out.push({ file: path.relative(dir, file), matches });
+    if (matches.length) out.push({ file: path.relative(dir, file).split(path.sep).join("/"), matches });
   }
   return out;
 }

@@ -169,10 +169,12 @@ export function sensitiveChanges(files, site = ".") {
   return files.filter((f) => res.some((re) => re.test(f)));
 }
 
+/** On Windows `docs\\site` is an ordinary spelling of `docs/site`; elsewhere a backslash is a forbidden character. */
+const winSlashes = (s) => (process.platform === "win32" ? s.replace(/\\/g, "/") : s);
 // ---- site directory: where astro.config.* lives, relative to the repo root ----
 /** Returns an error string, or null when `v` is an acceptable repo-relative site dir. Purely lexical. */
 export function siteError(v) {
-  const s = String(v);
+  const s = winSlashes(String(v));
   if (s === "" ) return "--site must not be empty";
   if (s.includes("\0") || s.includes("\\")) return `--site contains forbidden characters: ${JSON.stringify(s)}`;
   if (path.posix.isAbsolute(s) || path.win32.isAbsolute(s)) return `--site must be relative to the repo root, got ${JSON.stringify(s)}`;
@@ -181,7 +183,7 @@ export function siteError(v) {
 }
 /** "./docs//site/" -> "docs/site"; "." stays ".". */
 export function normalizeSite(v) {
-  const n = path.posix.normalize(String(v)).replace(/\/+$/, "");
+  const n = path.posix.normalize(winSlashes(String(v))).replace(/\/+$/, "");
   return n === "" ? "." : n;
 }
 /** Full validation against the reviewer's checkout: lexical rules, inside the repo, no symlink at any level, is a directory. */

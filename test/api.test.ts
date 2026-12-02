@@ -27,10 +27,12 @@ const files: PrFile[] = [
   { filename: `${P}fx/gone.md`, status: "removed", additions: 0, deletions: 3, patchSource: "api", patch: "@@ -1,3 +0,0 @@\n-a\n-b\n-c" },
   { filename: `${P}fx/new-name.md`, status: "renamed", previous_filename: `${P}fx/old-name.md`, additions: 0, deletions: 0, patchSource: "none" },
   { filename: "astro/public/img.png", status: "added", additions: 0, deletions: 0, patchSource: "none" },
+  { filename: `${P}fx/crlf.md`, status: "modified", additions: 1, deletions: 0, patchSource: "api", patch: "@@ -1,3 +1,3 @@\n a\n b\n c" },
 ];
 const SOURCES: Record<string, string> = {
   [`${P}fx/basic.md`]: BASIC,
   [`${P}fx/components.mdx`]: COMPONENTS,
+  [`${P}fx/crlf.md`]: "one\r\ntwo\r\nthree\r\n",
   [`${P}fx/new-name.md`]: "---\ntitle: x\n---\n# Renamed\n",
 };
 
@@ -134,6 +136,10 @@ describe("review API", () => {
   });
 
   describe("GET /source", () => {
+    it("serves lines without a trailing CR when the blob has CRLF endings", async () => {
+      const r = await fake.call("GET /source", { query: { path: `${P}fx/crlf.md`, start: "2", end: "3" } });
+      expect(r.body.lines).toEqual(["two", "three"]);
+    });
     it("serves exact lines at the PR head", async () => {
       const r = await fake.call("GET /source", { query: { path: `${P}fx/basic.md`, start: "5", end: "5" } });
       expect(r.body as SourceResponse).toEqual({ path: `${P}fx/basic.md`, start: 5, end: 5, lines: ["## Badge heading :badge[Optional]"] });

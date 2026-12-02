@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import prReview, { clientAdapterModuleSource, computeContentPrefix, starlightPrReview } from "../src/index.js";
 
@@ -14,7 +14,7 @@ describe("entrypoints", () => {
       injectScript: vi.fn(),
       updateConfig: vi.fn(),
       logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-      config: { root: new URL(`file://${srcDir}/`), srcDir: new URL(`file://${srcDir}/src/`), markdown: { processor: { name: "unified", options: { rehypePlugins: [] } } } },
+      config: { root: pathToFileURL(resolve(srcDir) + sep), srcDir: pathToFileURL(resolve(srcDir, "src") + sep), markdown: { processor: { name: "unified", options: { rehypePlugins: [] } } } },
     };
     return c;
   };
