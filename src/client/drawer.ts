@@ -1277,6 +1277,7 @@ export class Drawer {
           this.bar.hide();
         } else ({ state, changed } = reconcile(this.state, fresh));
       }
+      this.panel.root.querySelector(".empty.no-pr")?.remove(); // a PR was found after the "no PR" empty state
       this.noteHead(state);
       this.state = state;
       setContentPrefix(state.contentPrefix);
