@@ -70,13 +70,14 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: s
   return e;
 }
 
-/** After a view-transition navigation the head script leaves a static copy of the drawer; reuse that element (no flash). */
+/** After a view-transition navigation the head script leaves a static placeholder drawer; reuse that element (no flash). */
 function adoptHost(): HTMLElement {
   const ph = document.querySelector<HTMLElement>("pr-review-host[data-placeholder]");
   if (!ph) return document.createElement("pr-review-host");
   ph.removeAttribute("data-placeholder");
   ph.removeAttribute("inert");
   ph.shadowRoot?.replaceChildren();
+  document.documentElement.style.removeProperty("padding-inline-end"); // the placeholder's early dock room; the real drawer sets its own
   return ph;
 }
 

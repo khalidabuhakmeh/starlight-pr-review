@@ -37,7 +37,7 @@ describe("injected style and script text", () => {
     expect(VT_CSS).toContain("active-view-transition-type(backward)");
     expect(Object.keys(VT_NAMES).sort()).toEqual(["pr-drawer", "pr-header", "pr-main", "pr-sidebar-l", "pr-sidebar-r"]);
     for (const text of [VT_CSS, VT_HEAD_SCRIPT]) expect(text.toLowerCase()).not.toMatch(/secret|bootstrap|x-pr-review/);
-    expect(VT_HEAD_SCRIPT.length).toBeLessThan(6000); // still tiny: one sync classic script, no dependencies
+    expect(VT_HEAD_SCRIPT.length).toBeLessThan(8000); // still tiny: one sync classic script, no dependencies
     expect(() => new Function(VT_HEAD_SCRIPT)).not.toThrow();
   });
   it("ensure/remove the style idempotently", () => {
@@ -236,9 +236,8 @@ describe("head script behaviour", () => {
     expect(document.querySelector<HTMLElement>(".main-pane")!.hasAttribute("style")).toBe(false);
   });
 
-  it("pagereveal restores a static drawer copy, pre-positions the target change and exposes the finish promise", async () => {
+  it("pagereveal builds a static placeholder drawer, pre-positions the target change and exposes the finish promise", async () => {
     sessionStorage.setItem("pr-review:on", "1");
-    sessionStorage.setItem("pr-review:drawer-html", "<aside>cached drawer</aside>");
     sessionStorage.setItem("pr-review:goto", JSON.stringify({ path: "x.md", hunkIndex: 0, lo: 13, hi: 14 }));
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
@@ -249,7 +248,7 @@ describe("head script behaviour", () => {
     const host = document.querySelector<HTMLElement>("pr-review-host")!;
     expect(host.hasAttribute("data-placeholder")).toBe(true);
     expect(host.hasAttribute("inert")).toBe(true);
-    expect(host.shadowRoot!.textContent).toBe("cached drawer");
+    expect(host.shadowRoot!.querySelector("aside.sk")).not.toBeNull();
     expect(host.style.getPropertyValue("view-transition-name")).toBe("pr-drawer");
     expect(scroll).toHaveBeenCalledWith({ block: "center", behavior: "instant" });
     expect(scroll.mock.contexts[0]).toBe(document.getElementById("t"));
