@@ -28,6 +28,23 @@ describe("file list labels", () => {
       ["Other files", ["4"]],
     ]);
   });
+  it("orders groups by the sidebar position the server sent; groups without one follow; no order keeps first appearance", () => {
+    const sec = (key: string, order?: number) => ({ section: { key, label: key.toUpperCase(), ...(order === undefined ? {} : { order }) } });
+    const sorted = [f("1", "/z/1/", sec("z", 2)), f("2", "/m/2/", sec("m")), f("3", "/a/3/", sec("a", 0)), f("4", "/b/4/", sec("b", 1)), f("5", "/", undefined), f("6", undefined)];
+    expect(groupFiles(sorted).map((g) => g.key)).toEqual(["~pages", "a", "b", "z", "m", "~other"]);
+    const raw = [f("1", "/z/1/", sec("z")), f("2", "/a/2/", sec("a")), f("3", "/m/3/", sec("m"))];
+    expect(groupFiles(raw).map((g) => g.key)).toEqual(["z", "a", "m"]);
+  });
+  it("a rename shows 'old → new' with both last segments whole; the text and title stay complete", () => {
+    const panel = new Panel({ onChange() {} });
+    document.body.replaceChildren(panel.root);
+    const r = f("p/new.md", "/guides/some/very/long/new-name/", { title: "Renamed", status: "renamed", previousUrl: "/legacy/another/very/long/path/old-name/" });
+    panel.render([r]);
+    const tail = panel.root.querySelector(".ftail.rn")!;
+    expect(tail.textContent).toBe("/legacy/another/very/long/path/old-name/ → /guides/some/very/long/new-name/");
+    expect([...tail.querySelectorAll(".pth-base")].map((e) => e.textContent)).toEqual(["old-name/", "new-name/"]);
+    expect(panel.root.querySelector(".fname")!.getAttribute("title")).toContain("/legacy/another/very/long/path/old-name/ → /guides/some/very/long/new-name/");
+  });
   it("the filter matches title, route and path with every term", () => {
     const x = f("src/content/docs/guides/ui/logout/index.md", "/guides/ui/logout/", { title: "Logout" });
     expect(matchesFilter(x, "")).toBe(true);
