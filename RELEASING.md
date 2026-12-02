@@ -22,6 +22,15 @@ node scripts/pack-smoke.mjs   # packs the tarball and installs it into a fresh S
 npm pack --dry-run            # review the file list: dist, src/client, src/shared, src/adapters, src/cli, bin, docs only
 ```
 
+## Protect `main` and release tags (once, after creating the repository)
+
+The release workflow publishes whatever a `v*` tag points at, so lock down who can create tags and what can reach `main`:
+
+1. **Protect `main`**: Settings → Rules → Rulesets → New branch ruleset targeting `main`. Require a pull request and passing status checks (the CI workflow), and block force pushes and deletions.
+2. **Protect release tags**: Settings → Rules → Rulesets → New tag ruleset targeting `v*`. Restrict creations, updates and deletions, with only repository admins on the bypass list.
+
+The publish job also refuses any tag whose commit is not on `main` (`git merge-base --is-ancestor`), so a tag on an unreviewed branch fails before anything is published.
+
 ## First publish (0.1.0)
 
 Trusted publishing can only be configured for a package that already exists on npm, so the first version is published by hand.
