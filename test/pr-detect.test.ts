@@ -28,14 +28,21 @@ function setup(fx: Fx) {
     return { code: 1, stdout: "", stderr: "" };
   }) as any;
   const urls: string[] = [];
+  const pageReqs: string[] = [];
   const fetchMock = vi.fn(async (url: string) => {
-    const p = url.replace("https://api.example", "");
+    const full = url.replace("https://api.example", "");
+    const per = Number(/[?&]per_page=(\d+)/.exec(full)?.[1] ?? 0);
+    const page = Number(/[?&]page=(\d+)/.exec(full)?.[1] ?? 1);
+    const p = full.replace(/[?&]per_page=\d+/, "").replace(/[?&]page=\d+/, "").replace(/^([^?]*)&/, "$1?");
     urls.push(p);
+    pageReqs.push(full);
     const hit = Object.entries(fx.rest ?? {}).find(([k]) => p === k);
-    return hit ? json(hit[1]) : json({ message: "Not Found" }, 404);
+    if (!hit) return json({ message: "Not Found" }, 404);
+    const body = hit[1];
+    return json(Array.isArray(body) && per ? body.slice((page - 1) * per, page * per) : body);
   });
   const transport = createTransport({ root: os.tmpdir(), pr: "detect", dryRun: false, ghRun: ghFromFetch(fetchMock as any) });
-  return { run, transport, calls, urls, detect: (env: NodeJS.ProcessEnv = {}) => detectPrDetailed(repo, transport, { env, run }) };
+  return { run, transport, calls, urls, pageReqs, detect: (env: NodeJS.ProcessEnv = {}) => detectPrDetailed(repo, transport, { env, run }) };
 }
 const ghView = (n: number, ref: string, state = "OPEN") => ({ number: n, headRefOid: A, headRefName: ref, baseRefName: "main", url: "u", labels: [], state });
 
@@ -146,6 +153,57 @@ describe("several open PRs for one head branch are never guessed between", () =>
     const s = setup({ branch: "feature/x", rest: { [url]: list, [`/repos/o/r/commits/${A}/pulls`]: [list[0]] } });
     await s.detect().catch(() => undefined);
     expect(s.urls.some((u) => u.includes("/commits/"))).toBe(false);
+  });
+});
+
+describe("pagination: every page is read before choosing", () => {
+  const many = (from: number, n: number, ref: string, state = "open") => Array.from({ length: n }, (_, i) => ({ ...pull(from + i, ref, B, state), title: `T${from + i}`, head: { sha: B, ref, repo: { full_name: "o/r" } } }));
+  const url = "/repos/o/r/pulls?head=o%3Afeature%2Fx&state=open";
+  it("asks for per_page=100 and follows pages", async () => {
+    const s = setup({ branch: "feature/x", rest: { [url]: many(1, 1, "feature/x") } });
+    await s.detect();
+    expect(s.pageReqs[0]).toContain("per_page=100");
+    expect(s.pageReqs[0]).toContain("page=1");
+  });
+  it("a second matching PR on page 2 is detected: ambiguous, never the first one", async () => {
+    // page 1 is 100 entries that are not open PRs for this head (filtered out), the second match is on page 2
+    const page1 = [...many(1, 1, "feature/x"), ...many(1000, 99, "feature/x", "closed")];
+    const page2 = many(2, 1, "feature/x");
+    const s = setup({ branch: "feature/x", rest: { [url]: [...page1, ...page2] } });
+    const e = await s.detect().catch((x) => x);
+    expect(e).toBeInstanceOf(PrNotFoundError);
+    expect(e.candidates).toEqual([1, 2]);
+    expect(s.pageReqs.filter((r) => r.includes("/pulls?head=")).length).toBe(2);
+  });
+  it("a single match on page 2 is still found", async () => {
+    const s = setup({ branch: "feature/x", rest: { [url]: [...many(1000, 100, "feature/x", "closed"), ...many(7, 1, "feature/x")] } });
+    expect((await s.detect()).meta.number).toBe(7);
+  });
+  it("the cap: when every page up to the cap is full the result is incomplete and nothing is picked", async () => {
+    const s = setup({ branch: "feature/x", rest: { [url]: many(1, 1500, "feature/x", "closed") } });
+    const e = await s.detect().catch((x) => x);
+    expect(e).toBeInstanceOf(PrNotFoundError);
+    expect(e.incomplete).toBe(true);
+    expect(e.message).toContain("Could not read every open PR");
+    expect(s.pageReqs.filter((r) => r.includes("/pulls?head=")).length).toBe(10); // capped, not endless
+  });
+  it("a failed later page also refuses to guess", async () => {
+    const calls: string[] = [];
+    const rest = async (_m: string, p: string) => { calls.push(p); return /page=1(&|$)/.test(p) ? { status: 200, body: many(1, 100, "feature/x") } : { status: 500, body: {} }; };
+    const { listAll } = await import("../src/shared/pr-detect.mjs");
+    expect(await listAll(rest as any, "/x")).toMatchObject({ complete: false, status: 0 });
+  });
+  it("commit lookup follows pages too: a second containing PR on page 2 is ambiguous", async () => {
+    const list = [...many(1000, 100, "z", "closed"), ...many(8, 1, "p"), ...many(9, 1, "q")];
+    const s = setup({ branch: null, rest: { [`/repos/o/r/commits/${A}/pulls`]: list } });
+    const e = await s.detect().catch((x) => x);
+    expect(e.candidates).toEqual([8, 9]);
+  });
+  it("commit lookup at the cap refuses to guess", async () => {
+    const s = setup({ branch: null, rest: { [`/repos/o/r/commits/${A}/pulls`]: many(1, 1500, "p", "closed") } });
+    const e = await s.detect().catch((x) => x);
+    expect(e.incomplete).toBe(true);
+    expect(e.message).toContain("Could not read every PR for commit");
   });
 });
 
