@@ -8,7 +8,27 @@ import { clientAdapter } from "./adapter.js";
 
 export const DIR_KEY = "pr-review:dir";
 export const ON_KEY = "pr-review:on";
-export const DRAWER_HTML_KEY = "pr-review:drawer-html";
+/** An older version stored the drawer's HTML here and restored it as markup. It is never read any more; the head script only deletes it. */
+export const LEGACY_DRAWER_HTML_KEY = "pr-review:drawer-html";
+/** Where the real drawer keeps its own size and state (the placeholder reads the same keys, as validated numbers and booleans only). */
+export const WIDTH_KEY = "pr-review:width";
+export const COLLAPSED_KEY = "pr-review:collapsed";
+export const DOCK_KEY = "pr-review:dock";
+export const SKELETON_MIN_W = 280;
+export const SKELETON_DEFAULT_W = 380;
+export const SKELETON_RAIL_W = 34;
+
+/** Constant CSS of the placeholder drawer: a frame, a header line and a few quiet rows. No text, nothing from storage. */
+export const SKELETON_CSS = [
+  ":host{all:initial}",
+  "*{box-sizing:border-box}",
+  ".sk{position:fixed;top:0;right:0;bottom:0;width:var(--sk-w,380px);max-width:95vw;overflow:hidden;background:var(--sl-color-bg-nav,var(--sl-color-bg,Canvas));border-radius:12px 0 0 12px;pointer-events:none}",
+  ".sk-head{display:grid;gap:8px;padding:16px}",
+  ".sk-bar{height:10px;border-radius:5px;background:var(--sl-color-gray-6,rgba(128,128,128,.2))}",
+  ".sk-rows{display:grid;gap:12px;padding:8px 16px}",
+  ".sk-row{height:16px;border-radius:6px;background:var(--sl-color-gray-6,rgba(128,128,128,.2))}",
+  ".sk.col .sk-head,.sk.col .sk-rows{display:none}",
+].join("");
 /** The browser's previous history.scrollRestoration, saved while a change navigation sets it to "manual". */
 export const SR_KEY = "pr-review:sr";
 /** The page's code-line selector (a plain string, never code), kept for the head script of the next page (it runs before any module). The offset rule is NOT persisted: the head script positions approximately with the default rule and the loaded client adapter corrects it. */
@@ -53,13 +73,13 @@ export const VT_CSS = [
  *    holds the first render until the document is fully parsed (link rel=expect to an id that never exists: Chrome lifts
  *    the block when parsing ends) so the target is in the DOM at pagereveal, and exposes window.__PR_VT__, a promise that
  *    settles when the transition finished (or immediately without one; capped at 3 s);
- *  - on the new page, restores a static copy of the drawer (from the old page) so it never flashes, and scrolls the
+ *  - on the new page, builds a static placeholder drawer (DOM APIs only; width, collapsed and dock state read as validated numbers and booleans, no stored text or markup) so the transition has something to morph to, and scrolls the
  *    target change to the centre before the first frame. That scroll is the one authoritative positioning step;
  *    the drawer only makes a bounded fine adjustment afterwards (or does the single scroll itself when this one did not
  *    happen, e.g. no view-transition support).
  */
 export const VT_HEAD_SCRIPT = `(function(){try{
-var S=sessionStorage;var SR=S.getItem(${JSON.stringify(SR_KEY)});if(SR){try{history.scrollRestoration=SR}catch(x){}S.removeItem(${JSON.stringify(SR_KEY)})}
+var S=sessionStorage;try{S.removeItem(${JSON.stringify(LEGACY_DRAWER_HTML_KEY)})}catch(x){}var SR=S.getItem(${JSON.stringify(SR_KEY)});if(SR){try{history.scrollRestoration=SR}catch(x){}S.removeItem(${JSON.stringify(SR_KEY)})}
 if(S.getItem(${JSON.stringify(ON_KEY)})!=="1")return;
 var G=S.getItem("pr-review:goto");
 var st=document.createElement("style");st.setAttribute("data-pr-review-vt","");st.textContent=${JSON.stringify(VT_CSS)};(document.head||document.documentElement).appendChild(st);
@@ -78,9 +98,18 @@ if(g.del?((a<=g.lo&&g.lo<=b&&g.lo>0)||a>=g.lo):(a<=g.hi&&g.lo<=b))hit=e}
 if(!hit)return;var t=hit,cl=hit.getAttribute("data-pr-code-lines");
 if(cl){var m=/^(\\d+)/.exec(hit.getAttribute("data-pr-lines")||""),ls=qsa(hit,CS),off=+cl-ls.length,k,ln;if(m)for(k=0;k<ls.length;k++){ln=+m[1]+1+k+off;if(g.del?ln>=g.lo:(ln>=g.lo&&ln<=g.hi)){t=ls[k];break}}}
 t.scrollIntoView({block:"center",behavior:"instant"});window.__PR_EARLY__=true}catch(x){}}
-function restoreDrawer(){try{if(document.querySelector("pr-review-host")||!document.body)return;var html=S.getItem(${JSON.stringify(DRAWER_HTML_KEY)});if(!html)return;var h=document.createElement("pr-review-host");h.setAttribute("data-placeholder","");h.setAttribute("inert","");h.style.cssText="all: initial;";h.attachShadow({mode:"open"}).innerHTML=html;document.body.appendChild(h)}catch(x){}}
-addEventListener("pageswap",function(e){if(!e.viewTransition)return;try{var h=document.querySelector("pr-review-host");if(h&&h.shadowRoot){var t=h.shadowRoot.innerHTML;if(t.length<1500000)S.setItem(${JSON.stringify(DRAWER_HTML_KEY)},t)}}catch(x){}prep(e.viewTransition)});
-addEventListener("pagereveal",function(e){var vt=e.viewTransition;if(!vt){if(window.__PR_VT_DONE__)window.__PR_VT_DONE__();return}restoreDrawer();early();prep(vt);S.removeItem(${JSON.stringify(DIR_KEY)})});
+function skeleton(){try{if(document.querySelector("pr-review-host")||!document.body)return;
+var L=localStorage,w=parseInt(L.getItem(${JSON.stringify(WIDTH_KEY)}),10);if(!(w>0))w=${SKELETON_DEFAULT_W};w=Math.max(${SKELETON_MIN_W},Math.min(w,Math.round(innerWidth*0.9)));
+var c=L.getItem(${JSON.stringify(COLLAPSED_KEY)}),col=c==="1"||(c===null&&innerWidth<1200),dock=L.getItem(${JSON.stringify(DOCK_KEY)})==="1",px=(col?${SKELETON_RAIL_W}:w)+"px";
+var h=document.createElement("pr-review-host");h.setAttribute("data-placeholder","");h.setAttribute("inert","");h.style.cssText="all: initial;";
+var r=h.attachShadow({mode:"open"}),st=document.createElement("style");st.textContent=${JSON.stringify(SKELETON_CSS)};r.appendChild(st);
+var a=document.createElement("aside");a.className=col?"sk col":"sk";a.style.setProperty("--sk-w",px);
+var hd=document.createElement("div");hd.className="sk-head";var i,e;for(i=0;i<3;i++){e=document.createElement("div");e.className="sk-bar";e.style.width=[70,45,60][i]+"%";hd.appendChild(e)}
+var rows=document.createElement("div");rows.className="sk-rows";for(i=0;i<8;i++){e=document.createElement("div");e.className="sk-row";rows.appendChild(e)}
+a.appendChild(hd);a.appendChild(rows);r.appendChild(a);document.body.appendChild(h);
+if(dock)document.documentElement.style.paddingInlineEnd=px}catch(x){}}
+addEventListener("pageswap",function(e){if(e.viewTransition)prep(e.viewTransition)});
+addEventListener("pagereveal",function(e){var vt=e.viewTransition;if(!vt){if(window.__PR_VT_DONE__)window.__PR_VT_DONE__();return}skeleton();early();prep(vt);S.removeItem(${JSON.stringify(DIR_KEY)})});
 }catch(x){}})();`;
 
 /** Record which way the next cross-page change navigation goes (read by the head script on both pages). */
