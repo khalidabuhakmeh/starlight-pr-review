@@ -21,6 +21,8 @@ beforeEach(() => {
   cache = path.join(tmp, "cache"); wt = path.join(cache, "o-r-pr-1"); local = path.join(tmp, "checkout");
   fs.mkdirSync(wt, { recursive: true }); fs.mkdirSync(local, { recursive: true });
 });
+// Every test's temp tree lives under `tmp`; remove it even when the test failed (retry EBUSY/EPERM on Windows).
+afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const put = (root: string, rel: string, body = "export default {};\n") => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); };
 const fork = { isCrossRepository: true, authorAssociation: "NONE", author: { login: "x" }, headRepositoryOwner: { login: "x" } };
@@ -165,17 +167,17 @@ describe("validateRepoConfig", () => {
     expect(validateRepoConfig({}, L, warn())).toEqual({});
   });
   it.each([[null], [undefined], [42], ["str"], [[]], [() => ({})]])("rejects a non-object default export (%s)", (v) => {
-    expect(() => validateRepoConfig(v, L, warn())).toThrow(new RegExp(`Invalid repo config ${L.replace(/\./g, "\\.")}: the default export must be an object`));
+    expect(() => validateRepoConfig(v, L, warn())).toThrow(new RegExp(`Invalid repo config ${L.replace(/\./g, "\\.")}: the default export must be a plain object`));
   });
   it.each([
-    [{ adapter: 3 }, "adapter must be an object"],
-    [{ adapter: "x" }, "adapter must be an object"],
-    [{ adapter: [] }, "adapter must be an object"],
+    [{ adapter: 3 }, "adapter must be a plain object"],
+    [{ adapter: "x" }, "adapter must be a plain object"],
+    [{ adapter: [] }, "adapter must be a plain object"],
     [{ adapter: { sectionLabel: "no" } }, "adapter.sectionLabel must be a function"],
-    [{ adapter: { labelCasing: "no" } }, "adapter.labelCasing must be an object of strings"],
+    [{ adapter: { labelCasing: "no" } }, "adapter.labelCasing must be a plain object of strings"],
     [{ adapter: { labelCasing: { api: 1 } } }, "adapter.labelCasing.api must be a string"],
     [{ adapter: { previewUrl: 5 } }, "adapter.previewUrl must be a string pattern or a function"],
-    [{ adapter: { theme: "red" } }, "adapter.theme must be an object"],
+    [{ adapter: { theme: "red" } }, "adapter.theme must be a plain object"],
     [{ adapter: { theme: { accent: 1 } } }, "adapter.theme.accent must be a string"],
     [{ adapter: { theme: { font: {} } } }, "adapter.theme.font must be a string"],
     [{ adapter: { client: {} } }, "adapter.client must be a non-empty string"],
@@ -184,6 +186,51 @@ describe("validateRepoConfig", () => {
     [{ sidebar: {} }, "sidebar must be an array"],
   ])("rejects %j", (cfg, msg) => {
     expect(() => validateRepoConfig(cfg, L, warn())).toThrow(`Invalid repo config ${L}: ${msg}`);
+  });
+  it("rejects class instances (config and adapter), accepts null-prototype objects", () => {
+    class Cfg { adapter = {}; }
+    class Ad { client = "./c.ts"; }
+    expect(() => validateRepoConfig(new Cfg(), L, warn())).toThrow(`Invalid repo config ${L}: the default export must be a plain object`);
+    expect(() => validateRepoConfig({ adapter: new Ad() }, L, warn())).toThrow(`Invalid repo config ${L}: adapter must be a plain object, got a class instance`);
+    expect(() => validateRepoConfig({ adapter: { theme: new Map() } }, L, warn())).toThrow("adapter.theme must be a plain object");
+    const np = Object.assign(Object.create(null), { adapter: Object.assign(Object.create(null), { client: "./c.ts", theme: Object.assign(Object.create(null), { accent: "red" }) }) });
+    expect(validateRepoConfig(np, L, warn())).toEqual({ adapter: { client: "./c.ts", theme: { accent: "red" } } });
+  });
+  it("snapshots before validating: a getter that changes between reads cannot smuggle a different value", () => {
+    let reads = 0;
+    const adapter = { get client() { return ++reads === 1 ? "./ok.ts" : 42; } };
+    const out = validateRepoConfig({ adapter }, L, warn()) as any;
+    expect(out.adapter.client).toBe("./ok.ts");
+    expect(reads).toBe(1);
+    expect(out.adapter).not.toBe(adapter);
+    let top = 0;
+    const cfg = { get adapter() { return ++top === 1 ? { client: "./a.ts" } : "evil"; } };
+    expect((validateRepoConfig(cfg, L, warn()) as any).adapter).toEqual({ client: "./a.ts" });
+    expect(top).toBe(1);
+  });
+  it("keeps functions by reference and copies sidebar shallowly", () => {
+    const sectionLabel = () => "x"; const sidebar = [{ label: "a" }];
+    const out = validateRepoConfig({ adapter: { sectionLabel }, sidebar }, L, warn()) as any;
+    expect(out.adapter.sectionLabel).toBe(sectionLabel);
+    expect(out.sidebar).not.toBe(sidebar);
+    expect(out.sidebar[0]).toBe(sidebar[0]);
+  });
+  it("describes bigint, symbols and circular values without throwing", () => {
+    const circ: any = {}; circ.self = circ;
+    expect(() => validateRepoConfig({ adapter: { client: 10n } }, L, warn())).toThrow(`Invalid repo config ${L}: adapter.client must be a non-empty string`);
+    expect(() => validateRepoConfig({ adapter: { theme: { accent: Symbol("s") } } }, L, warn())).toThrow(`${L}: adapter.theme.accent must be a string, got a symbol`);
+    expect(() => validateRepoConfig({ adapter: { previewUrl: circ } }, L, warn())).toThrow(`${L}: adapter.previewUrl must be a string pattern or a function, got an object`);
+    expect(() => validateRepoConfig({ sidebar: circ }, L, warn())).toThrow(`${L}: sidebar must be an array, got an object`);
+    expect(() => validateRepoConfig(10n, L, warn())).toThrow(`${L}: the default export must be a plain object`);
+    expect(() => validateRepoConfig(Symbol("x"), L, warn())).toThrow(`${L}: the default export must be a plain object`);
+    expect(() => validateRepoConfig(circ.self, L, warn())).not.toThrow(); // circular but valid shape: no keys of concern besides "self"
+  });
+  it("prints each warning once per process (reload-safe)", () => {
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const label = `dedupe-${Math.random()}.config.mjs`;
+    validateRepoConfig({ oops: 1 }, label); validateRepoConfig({ oops: 1 }, label);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
   it("warns (does not fail) on unknown keys at each level", () => {
     const w = vi.fn();

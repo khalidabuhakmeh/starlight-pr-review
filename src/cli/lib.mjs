@@ -124,8 +124,41 @@ export default {
 `;
 }
 
-const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const kind = (v) => (v === null ? "null" : Array.isArray(v) ? "an array" : typeof v === "function" ? "a function" : typeof v === "object" ? "an object" : `${typeof v} ${JSON.stringify(v)}`);
+/** Only objects made by literals/Object.create(null): class instances (and exotic objects) are rejected. */
+const isPlainObject = (v) => {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+/** Total: never throws, whatever the value (bigint, symbol, circular, hostile getters/proxies). */
+const kind = (v) => {
+  try {
+    if (v === null) return "null";
+    if (Array.isArray(v)) return "an array";
+    switch (typeof v) {
+      case "function": return "a function";
+      case "object": return Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null ? "an object" : "a class instance or other non-plain object";
+      case "string": return `string ${JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}...` : v)}`;
+      case "symbol": return "a symbol";
+      case "bigint": return `bigint ${String(v)}n`;
+      default: return `${typeof v} ${String(v)}`;
+    }
+  } catch { return "an unreadable value"; }
+};
+/** Read each own enumerable string-keyed property ONCE into a fresh object (getters run once; `__proto__` stays a data key). */
+const snapshot = (o) => {
+  const out = {};
+  for (const k of Object.keys(o)) Object.defineProperty(out, k, { value: o[k], enumerable: true, writable: true, configurable: true });
+  return out;
+};
+// Warnings are remembered process-wide (globalThis, so a re-evaluated module or a config reload does not repeat them).
+const WARNED = Symbol.for("starlight-pr-review.repo-config.warned");
+const defaultWarn = (m) => {
+  const seen = (globalThis[WARNED] ??= new Set());
+  if (seen.has(m)) return;
+  seen.add(m);
+  console.warn(m);
+};
 const REPO_CONFIG_KEYS = ["adapter", "sidebar"];
 const ADAPTER_KEYS = ["sectionLabel", "labelCasing", "previewUrl", "theme", "client"];
 const THEME_KEYS = ["accent", "font"];
@@ -136,23 +169,27 @@ const THEME_KEYS = ["accent", "font"];
  * Shapes follow PrReviewAdapter in src/adapters/types.ts. `client` is a path or package specifier of a module; the
  * ClientAdapter hooks live in that module, not inline.
  */
-export function validateRepoConfig(cfg, label, warn = (m) => console.warn(m)) {
+export function validateRepoConfig(input, label, warn = defaultWarn) {
   const bad = (field, want, got) => { throw new Error(`Invalid repo config ${label}: ${field} must be ${want}, got ${kind(got)}.`); };
-  if (!isPlainObject(cfg)) throw new Error(`Invalid repo config ${label}: the default export must be an object like { adapter }, got ${kind(cfg)}.`);
+  if (!isPlainObject(input)) throw new Error(`Invalid repo config ${label}: the default export must be a plain object like { adapter }, got ${kind(input)}.`);
+  // Snapshot first, then validate and return the snapshot: what is checked is exactly what is passed on.
+  const cfg = snapshot(input);
   for (const k of Object.keys(cfg)) if (!REPO_CONFIG_KEYS.includes(k)) warn(`repo config ${label}: unknown option "${k}" is ignored (known: ${REPO_CONFIG_KEYS.join(", ")}).`);
   const out = {};
-  const a = cfg.adapter;
-  if (a !== undefined) {
-    if (!isPlainObject(a)) bad("adapter", "an object", a);
+  if (cfg.adapter !== undefined) {
+    if (!isPlainObject(cfg.adapter)) bad("adapter", "a plain object", cfg.adapter);
+    const a = snapshot(cfg.adapter);
     for (const k of Object.keys(a)) if (!ADAPTER_KEYS.includes(k)) warn(`repo config ${label}: unknown adapter option "${k}" is ignored (known: ${ADAPTER_KEYS.join(", ")}).`);
     if (a.sectionLabel !== undefined && typeof a.sectionLabel !== "function") bad("adapter.sectionLabel", "a function", a.sectionLabel);
     if (a.labelCasing !== undefined) {
-      if (!isPlainObject(a.labelCasing)) bad("adapter.labelCasing", "an object of strings", a.labelCasing);
+      if (!isPlainObject(a.labelCasing)) bad("adapter.labelCasing", "a plain object of strings", a.labelCasing);
+      a.labelCasing = snapshot(a.labelCasing);
       for (const [k, v] of Object.entries(a.labelCasing)) if (typeof v !== "string") bad(`adapter.labelCasing.${k}`, "a string", v);
     }
     if (a.previewUrl !== undefined && typeof a.previewUrl !== "string" && typeof a.previewUrl !== "function") bad("adapter.previewUrl", "a string pattern or a function", a.previewUrl);
     if (a.theme !== undefined) {
-      if (!isPlainObject(a.theme)) bad("adapter.theme", "an object", a.theme);
+      if (!isPlainObject(a.theme)) bad("adapter.theme", "a plain object", a.theme);
+      a.theme = snapshot(a.theme);
       for (const k of Object.keys(a.theme)) if (!THEME_KEYS.includes(k)) warn(`repo config ${label}: unknown adapter.theme option "${k}" is ignored (known: ${THEME_KEYS.join(", ")}).`);
       for (const k of THEME_KEYS) if (a.theme[k] !== undefined && typeof a.theme[k] !== "string") bad(`adapter.theme.${k}`, "a string", a.theme[k]);
     }
@@ -161,7 +198,7 @@ export function validateRepoConfig(cfg, label, warn = (m) => console.warn(m)) {
   }
   if (cfg.sidebar !== undefined) {
     if (!Array.isArray(cfg.sidebar)) bad("sidebar", "an array", cfg.sidebar);
-    out.sidebar = cfg.sidebar;
+    out.sidebar = Array.prototype.slice.call(cfg.sidebar);
   }
   return out;
 }

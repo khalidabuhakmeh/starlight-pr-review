@@ -225,7 +225,7 @@ safe(); // PR-controlled symlinks must not redirect any write below
   else if (origin === "off") log("repo config: none used (the PR did not pass the trust gate; pass --repo-config-from=local to use your checkout's copy)");
   else if (repoCfg) log(repoConfigLine(repoCfg));
   else if (!printOnly) log("repo config: none found");
-  const cfgSrc = reviewConfigSource(configFile, integrationUrl(path.dirname(fileURLToPath(import.meta.url))), repoCfg?.specifier ?? null, repoCfg ? { libUrl: pathToFileURL(fileURLToPath(import.meta.url).replace(/main\.mjs$/, "lib.mjs")).href, label: repoCfg.rel } : null);
+  const cfgSrc = reviewConfigSource(configFile, integrationUrl(path.dirname(fileURLToPath(import.meta.url))), repoCfg?.specifier ?? null, repoCfg ? { libUrl: new URL("./lib.mjs", import.meta.url).href, label: repoCfg.rel } : null);
   if (!printOnly) {
     // the PR tree must carry the config file the reviewer's checkout has, as a regular file
     if (!fs.existsSync(prCfg) || fs.lstatSync(prCfg).isSymbolicLink()) throw new Error(`The PR does not contain a regular file at ${path.posix.join(P.siteDirRel, configFile)}`);
