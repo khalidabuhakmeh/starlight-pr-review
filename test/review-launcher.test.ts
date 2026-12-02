@@ -77,7 +77,7 @@ describe("paths", () => {
   });
   it("cacheDir honors env", () => {
     expect(L.cacheDir({ PR_REVIEW_CACHE: "/x/y" })).toBe(path.resolve("/x/y"));
-    expect(L.cacheDir({})).toMatch(/\.cache\/pr-review$/);
+    expect(L.cacheDir({})).toMatch(/\.cache[\\/]pr-review$/);
   });
 });
 
@@ -123,7 +123,7 @@ describe("--repo / --site parsing", () => {
     expect(parse(["1", "--site=./docs//site/"]).site).toBe("docs/site");
     expect(parse(["1", "--site", "."]).site).toBe(".");
   });
-  it.each(["/etc", "/abs/dir", "..", "../x", "a/../../x", "a/..", "C:\\x", "a\\b", ""])("rejects --site %j", (bad) => {
+  it.each(["/etc", "/abs/dir", "..", "../x", "a/../../x", "a/..", "C:\\x", ...(process.platform === "win32" ? [] : ["a\\b"]) /* a valid separator on Windows */, ""])("rejects --site %j", (bad) => {
     expect(parse(["1", `--site=${bad}`]).error).toBeTruthy();
   });
   it("--site needs a value", () => {

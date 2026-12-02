@@ -51,7 +51,7 @@ describe("entrypoints", () => {
     expect(id).toBe("\0virtual:starlight-pr-review/client-adapter");
     expect(plugin.resolveId("other")).toBeUndefined();
     const code = plugin.load(id);
-    expect(code).toContain('import site from "/tmp/site/pr.client.ts"');
+    expect(code).toContain(`import site from ${JSON.stringify(resolve("/tmp/site/pr.client.ts").replace(/\\/g, "/"))}`);
     expect(code).toContain('"accent":"teal"');
     expect(c.injectScript.mock.calls.some((x: any[]) => String(x[1]).includes("client/main.ts"))).toBe(true);
     const b = ctx("/tmp/site", "build");
