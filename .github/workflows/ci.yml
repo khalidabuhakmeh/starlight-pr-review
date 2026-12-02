@@ -34,9 +34,13 @@ jobs:
       - run: node scripts/smoke-dev.mjs
 
   pack-smoke:
-    name: pack smoke (ubuntu, npm + pnpm)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: pack smoke (${{ matrix.os }}, npm + pnpm)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
