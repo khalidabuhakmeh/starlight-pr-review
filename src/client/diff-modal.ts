@@ -233,7 +233,7 @@ export class DiffModal {
     const mine = ++this.gen;
     this.disposeWidgets();
     if (!file || !hk) {
-      dlg.replaceChildren(h("div", "dm-body", "This change is no longer in the review."), button("Close", () => this.close()));
+      dlg.replaceChildren(h("div", "dm-body", "The PR was updated, and this change is no longer in the review."), button("Close", () => this.close()));
       return;
     }
     const list = this.d.changes();

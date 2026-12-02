@@ -1271,7 +1271,7 @@ export class Drawer {
           this.bar.hide();
         } else ({ state, changed } = reconcile(this.state, fresh));
       }
-      this.noteHead(state);
+      const moved = this.noteHead(state);
       this.state = state;
       setContentPrefix(state.contentPrefix);
       this.fresh = true;
@@ -1280,6 +1280,8 @@ export class Drawer {
         this.drafts.replaceAll(state.drafts);
         this.renderAll();
       } else this.renderHeader();
+      // the PR head moved while a diff was open on the cached (old) state: show that change at the new head, or say it is gone; never the old diff
+      if (moved) this.diffModal.refresh();
       this.panel.refreshEnabled();
       this.updateSubmit();
       void this.composer.headArrived();
