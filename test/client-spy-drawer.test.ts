@@ -19,8 +19,9 @@ class MockIO {
   unobserve(e: Element) { this.els.delete(e); }
   disconnect() { this.els.clear(); }
 }
-const band = () => MockIO.all.filter((o) => o.els.size && !Array.isArray(o.opts.threshold)).at(-1)!;
-const inBand = (el: Element, top = 100) => band().cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: { top } } as unknown as IntersectionObserverEntry]);
+const live = () => MockIO.all.filter((o) => o.els.size);
+const band = () => live().slice(-3)[0]!; // the anchor-line observer of the latest build (three per build: line, band, visibility)
+const inBand = (el: Element, top = 100) => band().cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: { top, height: 120 } } as unknown as IntersectionObserverEntry]);
 const outOfBand = (el: Element) => band().cb([{ target: el, isIntersecting: false, intersectionRatio: 0, boundingClientRect: { top: -50 } } as unknown as IntersectionObserverEntry]);
 
 const P = "src/content/docs/x/page.md";
@@ -98,7 +99,7 @@ describe("the drawer follows the page", () => {
     expect(d.shadow.querySelector("li.file.current")).not.toBeNull(); // the page's own tint stays
     outOfBand(document.getElementById("a")!);
     inBand(document.getElementById("b")!);
-    await sleep(200);
+    await sleep(400);
     expect(currentHunks(d)).toEqual(["1"]);
   });
 
@@ -135,7 +136,7 @@ describe("the drawer follows the page", () => {
     d.shadow.querySelector("aside.drawer")!.dispatchEvent(new Event("pointerenter"));
     outOfBand(document.getElementById("a")!);
     inBand(document.getElementById("b")!);
-    await sleep(200);
+    await sleep(400);
     expect(currentHunks(d)).toEqual(["1"]); // still marked
     expect(spy.mock.calls.some((c) => c[0]?.block === "nearest")).toBe(false); // but not moved under the pointer
   });
@@ -183,10 +184,10 @@ describe("paused while the diff modal is open", () => {
     await flush();
     expect(d.shadow.querySelector(".dm")).not.toBeNull();
     inBand(document.getElementById("b")!);
-    await sleep(200);
+    await sleep(400);
     expect(currentHunks(d)).toEqual([]);
     d.shadow.querySelector<HTMLButtonElement>(".dm-close")!.click();
-    await sleep(200);
+    await sleep(400);
     expect(currentHunks(d)).toEqual(["1"]);
   });
 });

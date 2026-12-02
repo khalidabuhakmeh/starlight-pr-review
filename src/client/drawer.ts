@@ -26,7 +26,7 @@ import { remoteHeadings } from "./nav.js";
 import { Panel } from "./panel.js";
 import { DiffModal } from "./diff-modal.js";
 import { describeLines } from "./hunk-lines.js";
-import { changeKey, KeepVisible, ScrollSpy, type SpyBlock } from "./spy.js";
+import { alignToAnchor, anchorOffset, anchorY, changeKey, KeepVisible, ScrollSpy, siteHeaderBottom, type SpyBlock } from "./spy.js";
 import { Composer } from "./composer.js";
 import { DraftList } from "./draft-list.js";
 import { DraftStore } from "./drafts.js";
@@ -156,7 +156,7 @@ export class Drawer {
     blocks: () => this.spyBlocks(),
     onCurrent: (key) => this.markCurrentChange(key),
     paused: () => this.diffModal.isOpen,
-    headerBottom: () => Math.min(200, Math.max(0, document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0)),
+    headerBottom: siteHeaderBottom,
   });
   private keep?: KeepVisible;
   /** Why the drawer is busy (a navigation is landing, the state is being refreshed); a thin indeterminate line shows while any is set. */
@@ -1173,14 +1173,13 @@ export class Drawer {
     const before = scrollY;
     const early = !!(window as any).__PR_EARLY__;
     const r = el.getBoundingClientRect();
-    const delta = r.top + r.height / 2 - innerHeight / 2;
+    // the same geometry the scroll-spy reads: the block's top just above the reading anchor
+    const delta = r.top - (anchorY() - anchorOffset(r.height));
     if (!early) {
       // nothing positioned the page (no view-transition support, or the target was not parsed at reveal): this is the one scroll
-      el.scrollIntoView({ block: "center", behavior: "instant" });
-    } else if (Math.abs(delta) > (t.lines.length ? 24 : 100) && Math.abs(delta) <= 400) {
-      // (a code line is placed by the head script with the default offset rule only; the loaded adapter's exact rule corrects it here)
-      // bounded fine adjustment, never a second full scroll. Up to ~100px of offset is expected: scrollIntoView centres below the
-      // site's sticky header (scroll-padding), and nudging that after the reveal would be a visible move.
+      alignToAnchor(el, "instant");
+    } else if (Math.abs(delta) > 24 && Math.abs(delta) <= 400) {
+      // the head script placed it with the default code-line rule; the loaded adapter's exact rule corrects it here, by a bounded amount
       scrollBy({ top: delta, behavior: "instant" as ScrollBehavior });
     }
     (window as any).__PR_METRICS__ = { adjustPx: Math.abs(scrollY - before), early, driftPx: Math.round(delta) };

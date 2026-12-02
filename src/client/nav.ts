@@ -1,4 +1,5 @@
 /** Change/section navigation. Pure DOM lookups (testable in jsdom) plus the highlight overlay. Never mutates site elements. */
+import { alignToAnchor } from "./spy.js";
 import { codeSourceLine } from "../adapters/defaults.js";
 import { clientAdapter } from "./adapter.js";
 import { ATTR_CODE_LINES, ATTR_HEADING_LINE, ATTR_LINES, ATTR_SRC } from "../shared/attrs.js";
@@ -288,7 +289,7 @@ export class Highlighter {
     this.clear();
     this.els = target.lines.length ? target.lines : [target.el];
     const first = this.els[0];
-    if (scroll !== "none") first.scrollIntoView({ block: "center", behavior: scroll ? "smooth" : "instant" });
+    if (scroll !== "none") alignToAnchor(first, scroll ? "smooth" : "instant"); // top just above the reading anchor, where the scroll-spy looks
     this.box = document.createElement("div");
     this.box.className = "hl";
     this.layer.append(this.box);

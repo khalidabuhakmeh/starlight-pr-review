@@ -250,7 +250,7 @@ describe("head script behaviour", () => {
     expect(host.hasAttribute("inert")).toBe(true);
     expect(host.shadowRoot!.querySelector("aside.sk")).not.toBeNull();
     expect(host.style.getPropertyValue("view-transition-name")).toBe("pr-drawer");
-    expect(scroll).toHaveBeenCalledWith({ block: "center", behavior: "instant" });
+    expect(scroll).toHaveBeenCalledWith({ block: "start", behavior: "instant" }); // aligned just above the reading anchor via scroll-margin-top
     expect(scroll.mock.contexts[0]).toBe(document.getElementById("t"));
     expect(location.hash).toBe(""); // the fragment is dropped once the early scroll succeeded
     expect((window as any).__PR_VT__).toBeInstanceOf(Promise);
