@@ -9,6 +9,7 @@ import { button, h, icon } from "./dom.js";
 import { renderBody, safeHref } from "./rich-text.js";
 import { shortPath } from "./ctx.js";
 import type { ThreadStore } from "./threads.js";
+import { session } from "./storage.js";
 
 const OPEN_KEY = "pr-review:threads-open";
 
@@ -65,7 +66,7 @@ export function groupThreads(threads: ApiReviewThread[], files: ApiFile[]): Thre
 
 export class ThreadsPanel {
   readonly root = h("section", "threads");
-  private open = sessionStorage.getItem(OPEN_KEY) === "1";
+  private open = session().getItem(OPEN_KEY) === "1";
   private expanded = new Set<string>();
   private replying = new Set<string>();
   private drafts = new Map<string, string>();
@@ -84,7 +85,7 @@ export class ThreadsPanel {
   /** Expand the section and the thread, scroll it into view (from a gutter bubble). */
   reveal(id: string) {
     this.open = true;
-    sessionStorage.setItem(OPEN_KEY, "1");
+    session().setItem(OPEN_KEY, "1");
     this.expanded.add(id);
     this.render();
     this.root.querySelector(`[data-thread-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" });
@@ -102,7 +103,7 @@ export class ThreadsPanel {
     const n = store.unresolved();
     const head = button(`Threads${store.status === "ready" ? ` (${n} unresolved)` : ""}`, () => {
       this.open = !this.open;
-      sessionStorage.setItem(OPEN_KEY, this.open ? "1" : "0");
+      session().setItem(OPEN_KEY, this.open ? "1" : "0");
       this.render();
     }, "bucket-toggle threads-toggle");
     head.prepend(icon("chevron"));

@@ -35,6 +35,7 @@ import { DraftStore } from "./drafts.js";
 import { Gutter } from "./gutter.js";
 import { SubmitDialog } from "./submit.js";
 import type { Ctx, Gate } from "./ctx.js";
+import { local, session } from "./storage.js";
 
 const W_KEY = "pr-review:width";
 const C_KEY = "pr-review:collapsed";
@@ -56,12 +57,12 @@ html[data-pr-review-dock] header.header, html[data-pr-review-dock] .page > heade
 /** Count this session once and say whether the tip should still show: not after "Got it", and not after HINT_MAX_SESSIONS sessions. */
 export function shouldShowTip(): boolean {
   try {
-    if (localStorage.getItem(HINT_KEY)) return false;
-    let n = Number(localStorage.getItem(HINT_SESSIONS_KEY)) || 0;
-    if (!sessionStorage.getItem(HINT_COUNTED_KEY)) {
+    if (local().getItem(HINT_KEY)) return false;
+    let n = Number(local().getItem(HINT_SESSIONS_KEY)) || 0;
+    if (!session().getItem(HINT_COUNTED_KEY)) {
       n += 1;
-      localStorage.setItem(HINT_SESSIONS_KEY, String(n));
-      sessionStorage.setItem(HINT_COUNTED_KEY, "1");
+      local().setItem(HINT_SESSIONS_KEY, String(n));
+      session().setItem(HINT_COUNTED_KEY, "1");
     }
     return n <= HINT_MAX_SESSIONS;
   } catch {
@@ -183,7 +184,7 @@ export class Drawer {
   }
   private syncEl = h("span", "badge sync", "Syncing…");
   private bar = new ChangeBar(this.layer, () => this.visibleRight());
-  private includeViewed = sessionStorage.getItem("pr-review:incl-viewed") === "1";
+  private includeViewed = session().getItem("pr-review:incl-viewed") === "1";
   private unKeys?: () => void;
   private helpEl?: HTMLElement;
   private prev = iconButton("up", "Previous unviewed change");
@@ -196,7 +197,7 @@ export class Drawer {
   private railBtn = iconButton("chevrons-left", "Expand PR review");
   /** Dock toggle: the label says what pressing it does, in place. Overlay is the default. */
   private dockBtn = h("button", "dock-btn", "Dock");
-  private docked = localStorage.getItem(DOCK_KEY) === "1";
+  private docked = local().getItem(DOCK_KEY) === "1";
   /** The slim rail's glanceable state: unsent drafts and review progress. */
   private railDrafts = h("span", "rail-drafts");
   private railProg = h("span", "rail-prog");
@@ -351,9 +352,9 @@ export class Drawer {
     this.bodyEl.append(this.panel.root, this.threadsPanel.root);
     this.threads.subscribe(() => this.bubbles.rebuild());
     this.drafts.subscribe(() => this.threadsPanel.render());
-    this.setWidth(Number(localStorage.getItem(W_KEY)) || 380);
+    this.setWidth(Number(local().getItem(W_KEY)) || 380);
     // Without an explicit choice, a narrow window starts on the slim rail (at 1024px the drawer would cover over a third of the page).
-    const pref = localStorage.getItem(C_KEY);
+    const pref = local().getItem(C_KEY);
     this.setCollapsed(pref === "1" || (pref === null && innerWidth < 1200), false);
     this.setDocked(this.docked, false);
     this.wire(resize);
@@ -363,7 +364,7 @@ export class Drawer {
       this.stateChanged();
     });
     this.renderHeader();
-    if (sessionStorage.getItem(GOTO_KEY)) this.setBusy("nav", true); // a change navigation is landing on this page
+    if (session().getItem(GOTO_KEY)) this.setBusy("nav", true); // a change navigation is landing on this page
     this.setBusy("state", !isMock());
   }
 
@@ -408,7 +409,7 @@ export class Drawer {
   setCollapsed(c: boolean, persist = true) {
     this.aside.classList.toggle("collapsed", c);
     this.collapseBtn.setAttribute("aria-expanded", String(!c));
-    if (persist) localStorage.setItem(C_KEY, c ? "1" : "0");
+    if (persist) local().setItem(C_KEY, c ? "1" : "0");
     this.applyDock();
     this.relayout();
   }
@@ -423,7 +424,7 @@ export class Drawer {
     this.dockBtn.textContent = on ? "Undock" : "Dock";
     this.dockBtn.title = on ? "Float the panel over the page again" : "Dock the panel beside the page so it never covers content";
     this.dockBtn.setAttribute("aria-label", on ? "Undock panel: float it over the page" : "Dock panel beside the page");
-    if (persist) localStorage.setItem(DOCK_KEY, on ? "1" : "0");
+    if (persist) local().setItem(DOCK_KEY, on ? "1" : "0");
     this.applyDock();
     this.relayout();
   }
@@ -467,7 +468,7 @@ export class Drawer {
         resize.classList.remove("drag");
         resize.removeEventListener("pointermove", move);
         resize.removeEventListener("pointerup", up);
-        localStorage.setItem(W_KEY, String(parseInt(this.aside.style.getPropertyValue("--prr-w"), 10)));
+        local().setItem(W_KEY, String(parseInt(this.aside.style.getPropertyValue("--prr-w"), 10)));
       };
       resize.addEventListener("pointermove", move);
       resize.addEventListener("pointerup", up);
@@ -476,7 +477,7 @@ export class Drawer {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       const cur = parseInt(this.aside.style.getPropertyValue("--prr-w"), 10);
       const w = this.setWidth(cur + (e.key === "ArrowLeft" ? 24 : -24));
-      localStorage.setItem(W_KEY, String(w));
+      local().setItem(W_KEY, String(w));
     });
     this.prev.addEventListener("click", () => this.step(-1));
     this.next.addEventListener("click", () => this.step(1));
@@ -531,7 +532,7 @@ export class Drawer {
     if (!this.alive) return;
     if (this.state) saveCache(this.state);
     try {
-      sessionStorage.setItem(SCROLL_KEY, String(this.bodyEl.scrollTop));
+      session().setItem(SCROLL_KEY, String(this.bodyEl.scrollTop));
     } catch {
       /* ignore */
     }
@@ -969,7 +970,7 @@ export class Drawer {
     cb.checked = this.includeViewed;
     cb.addEventListener("change", () => {
       this.includeViewed = cb.checked;
-      sessionStorage.setItem("pr-review:incl-viewed", cb.checked ? "1" : "0");
+      session().setItem("pr-review:incl-viewed", cb.checked ? "1" : "0");
     });
     incl.append(cb, "Include viewed changes when stepping with j / k");
     d.append(incl);
@@ -1161,7 +1162,7 @@ export class Drawer {
     }
     const notice = switchNoticeText(this.checkout, this.drafts.list().length);
     if (notice) this.headerEl.append(renderSwitchNotice(notice, () => this.switchToCurrent()));
-    if (this.tipOn && !localStorage.getItem(HINT_KEY)) {
+    if (this.tipOn && !local().getItem(HINT_KEY)) {
       // one muted line, retired by ×, or after 3 sessions
       const tip = h("div", "banner tip");
       tip.setAttribute("role", "status");
@@ -1169,7 +1170,7 @@ export class Drawer {
       tip.append(h("span", "grow"), "");
       tip.firstElementChild!.append(k("j"), " ", k("k"), " move between changes · ", k("v"), " viewed · ", k("?"), " help");
       const x = iconButton("close", "Dismiss tip", () => {
-        localStorage.setItem(HINT_KEY, "1");
+        local().setItem(HINT_KEY, "1");
         this.tipOn = false;
         tip.remove();
       }, "x", 12);
@@ -1276,7 +1277,7 @@ export class Drawer {
       this.renderAll();
       this.panel.refreshEnabled();
       this.gutter.start();
-      const sc = Number(sessionStorage.getItem(SCROLL_KEY));
+      const sc = Number(session().getItem(SCROLL_KEY));
       if (sc) this.bodyEl.scrollTop = sc;
       shown = true;
       void this.runGoto();

@@ -3,6 +3,7 @@ import site, { theme } from "virtual:starlight-pr-review/client-adapter";
 import { installClientAdapter } from "./adapter.js";
 import { Drawer } from "./drawer.js";
 import { ensureVtStyle, removeVtStyle, restoreScrollRestoration } from "./vt.js";
+import { session } from "./storage.js";
 
 installClientAdapter(site, theme);
 
@@ -16,7 +17,7 @@ function sync() {
 }
 
 function doSync() {
-  const on = sessionStorage.getItem(ON_KEY) === "1";
+  const on = session().getItem(ON_KEY) === "1";
   if (on && !drawer) {
     ensureVtStyle();
     drawer = new Drawer();

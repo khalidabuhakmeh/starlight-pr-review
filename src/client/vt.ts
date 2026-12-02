@@ -6,6 +6,7 @@
 
 import { clientAdapter } from "./adapter.js";
 import { ANCHOR_FRACTION } from "./spy.js";
+import { session } from "./storage.js";
 
 export const DIR_KEY = "pr-review:dir";
 export const ON_KEY = "pr-review:on";
@@ -115,7 +116,7 @@ addEventListener("pagereveal",function(e){var vt=e.viewTransition;if(!vt){if(win
 }catch(x){}})();`;
 
 /** Record which way the next cross-page change navigation goes (read by the head script on both pages). */
-export function setDirection(dir: Direction | null, store: Pick<Storage, "setItem" | "removeItem"> = sessionStorage, now = Date.now()) {
+export function setDirection(dir: Direction | null, store: Pick<Storage, "setItem" | "removeItem"> = session(), now = Date.now()) {
   if (!dir) store.removeItem(DIR_KEY);
   else {
     store.setItem(DIR_KEY, JSON.stringify({ dir, t: now }));
@@ -131,7 +132,7 @@ export function persistCodeLines(store: Pick<Storage, "setItem">): void {
     /* ignore */
   }
 }
-export function readDirection(store: Pick<Storage, "getItem"> = sessionStorage, now = Date.now()): Direction | null {
+export function readDirection(store: Pick<Storage, "getItem"> = session(), now = Date.now()): Direction | null {
   try {
     const d = JSON.parse(store.getItem(DIR_KEY) ?? "null");
     return d && now - d.t < 15000 && (d.dir === "forward" || d.dir === "backward") ? d.dir : null;
@@ -176,7 +177,7 @@ export function removeVtStyle(doc: Document = document) {
 }
 
 /** Put history.scrollRestoration back to what it was before a review-mode change navigation (idempotent). */
-export function restoreScrollRestoration(store: Pick<Storage, "getItem" | "removeItem"> = sessionStorage, h: Pick<History, "scrollRestoration"> = history) {
+export function restoreScrollRestoration(store: Pick<Storage, "getItem" | "removeItem"> = session(), h: Pick<History, "scrollRestoration"> = history) {
   try {
     const prev = store.getItem(SR_KEY);
     if (prev === "auto" || prev === "manual") h.scrollRestoration = prev;

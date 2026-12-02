@@ -23,6 +23,7 @@ import {
 import type { ChannelStatus } from "../shared/types.js";
 import { mockState, mockThreads } from "./mock-state.js";
 import { applyViewed } from "./viewed-model.js";
+import { local } from "./storage.js";
 
 export interface ApiError {
   status: number;
@@ -113,7 +114,7 @@ function rawBootstrap(): Promise<Boot> {
 }
 
 let mock = false;
-export const isMock = () => mock || localStorage.getItem("pr-review:mock") === "1";
+export const isMock = () => mock || local().getItem("pr-review:mock") === "1";
 export const useMock = () => {
   mock = true;
 };
@@ -154,7 +155,7 @@ async function call<T>(endpoint: string, query?: Record<string, string | number>
 }
 
 let mem: ApiState | undefined;
-const m = () => (mem ??= mockState(Number(localStorage.getItem("pr-review:mock-files")) || 123, Number(localStorage.getItem("pr-review:mock-per")) || 2));
+const m = () => (mem ??= mockState(Number(local().getItem("pr-review:mock-files")) || 123, Number(local().getItem("pr-review:mock-per")) || 2));
 const unsupported = (what: string): never => {
   throw { status: 501, error: `${what} is not available in mock mode` } satisfies ApiError;
 };

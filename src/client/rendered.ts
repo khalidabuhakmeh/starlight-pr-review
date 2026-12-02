@@ -3,6 +3,7 @@ import { ATTR_LINES, ATTR_SRC } from "../shared/attrs.js";
 import type { ApiFile, ApiHunk } from "../shared/api.js";
 import { clientAdapter } from "./adapter.js";
 import { normPath, parseRange } from "./nav.js";
+import { session } from "./storage.js";
 
 type H = Pick<ApiHunk, "newStart" | "newEnd" | "removed" | "region">;
 
@@ -88,7 +89,7 @@ let currentId = "";
 const empty = (): Store => ({ id: currentId, pages: {} });
 const read = (): Store => {
   try {
-    const j = JSON.parse(sessionStorage.getItem(SOURCE_ONLY_KEY) ?? "null") as Store | null;
+    const j = JSON.parse(session().getItem(SOURCE_ONLY_KEY) ?? "null") as Store | null;
     return j && j.id === currentId && j.pages ? j : empty();
   } catch {
     return empty();
@@ -102,7 +103,7 @@ export const sourceOnlyIdentity = (s: { repo: string; pr: { number: number; head
 export function recordSourceOnly(root: ParentNode, files: ApiFile[], identity: string, pathname = location.pathname) {
   currentId = identity;
   const reg = read();
-  let changed = reg.id !== identity || sessionStorage.getItem(SOURCE_ONLY_KEY) === null;
+  let changed = reg.id !== identity || session().getItem(SOURCE_ONLY_KEY) === null;
   for (const f of files) {
     if (!f.isPage || !f.url || normPath(f.url) !== normPath(pathname)) continue;
     const list: Entry[] = [];
@@ -118,7 +119,7 @@ export function recordSourceOnly(root: ParentNode, files: ApiFile[], identity: s
   }
   if (changed) {
     try {
-      sessionStorage.setItem(SOURCE_ONLY_KEY, JSON.stringify(reg));
+      session().setItem(SOURCE_ONLY_KEY, JSON.stringify(reg));
     } catch {
       /* optional */
     }
@@ -140,7 +141,7 @@ export const isSourceOnly = (path: string, hunk: Pick<ApiHunk, "index" | "region
 };
 export const clearSourceOnly = () => {
   try {
-    sessionStorage.removeItem(SOURCE_ONLY_KEY);
+    session().removeItem(SOURCE_ONLY_KEY);
   } catch {
     /* ignore */
   }

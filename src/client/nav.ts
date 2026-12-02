@@ -5,6 +5,7 @@ import { clientAdapter } from "./adapter.js";
 import { ATTR_CODE_LINES, ATTR_HEADING_LINE, ATTR_LINES, ATTR_SRC } from "../shared/attrs.js";
 import type { ApiHunk } from "../shared/api.js";
 import { setDirection, type Direction } from "./vt.js";
+import { session } from "./storage.js";
 
 export const GOTO_KEY = "pr-review:goto";
 export const CURSOR_KEY = "pr-review:cursor";
@@ -98,7 +99,7 @@ export function resolveHeadingId(root: ParentNode, line: number): string | null 
 const HKEY = (u: string) => `pr-review:headings:${u}`;
 function readStoredHeadings(url: string): Map<number, string> | null {
   try {
-    const raw = sessionStorage.getItem(HKEY(url));
+    const raw = session().getItem(HKEY(url));
     return raw ? new Map((JSON.parse(raw) as Array<[number, string]>).map(([k, v]) => [k, v])) : null;
   } catch {
     return null;
@@ -106,7 +107,7 @@ function readStoredHeadings(url: string): Map<number, string> | null {
 }
 function writeStoredHeadings(url: string, m: Map<number, string>) {
   try {
-    sessionStorage.setItem(HKEY(url), JSON.stringify([...m]));
+    session().setItem(HKEY(url), JSON.stringify([...m]));
   } catch {
     /* optional cache */
   }
@@ -184,7 +185,7 @@ export function goToChange(
   onSamePage: (t: Target | null, hunk?: ApiHunk) => void,
   opts: { dir?: Direction } = {},
 ) {
-  sessionStorage.setItem(CURSOR_KEY, JSON.stringify({ path: file.path, hunkIndex }));
+  session().setItem(CURSOR_KEY, JSON.stringify({ path: file.path, hunkIndex }));
   if (!file.url) return;
   const h = file.hunks.find((x) => x.index === hunkIndex);
   if (samePage(file.url)) {
@@ -198,7 +199,7 @@ export function goToChange(
     else Object.assign(req, { lo: h.newStart, hi: h.newEnd });
     if (req.lo === 0) req.lo = 1; // the head script treats lo=0 as "no target"
   }
-  sessionStorage.setItem(GOTO_KEY, JSON.stringify(req));
+  session().setItem(GOTO_KEY, JSON.stringify(req));
   setDirection(opts.dir ?? null);
   // Plain URL: positioning is done by the head script at reveal (one authoritative scroll), never by a #fragment, because
   // the browser's own fragment scroll can land after it and move the page again.
@@ -211,16 +212,16 @@ export function goToLine(url: string, path: string, line: number, onSamePage: (t
     onSamePage(findGotoTarget(document, { path, kind: opts.kind, lo: line, hi: line }, { newStart: line, newEnd: line, removed: [] }));
     return;
   }
-  sessionStorage.removeItem(CURSOR_KEY);
-  sessionStorage.setItem(GOTO_KEY, JSON.stringify({ path, hunkIndex: -1, lo: line, hi: line, ...(opts.kind ? { kind: opts.kind } : {}) } satisfies GotoRequest));
+  session().removeItem(CURSOR_KEY);
+  session().setItem(GOTO_KEY, JSON.stringify({ path, hunkIndex: -1, lo: line, hi: line, ...(opts.kind ? { kind: opts.kind } : {}) } satisfies GotoRequest));
   setDirection(opts.dir ?? "forward");
   go(url);
 }
 
 export function takeGoto(): GotoRequest | null {
-  const raw = sessionStorage.getItem(GOTO_KEY);
+  const raw = session().getItem(GOTO_KEY);
   if (!raw) return null;
-  sessionStorage.removeItem(GOTO_KEY);
+  session().removeItem(GOTO_KEY);
   try {
     return JSON.parse(raw) as GotoRequest;
   } catch {
@@ -231,7 +232,7 @@ export function takeGoto(): GotoRequest | null {
 /** Remember which change the reader is on (j/k step from it; v, c and d act on it). */
 export function writeCursor(path: string, hunkIndex: number) {
   try {
-    sessionStorage.setItem(CURSOR_KEY, JSON.stringify({ path, hunkIndex }));
+    session().setItem(CURSOR_KEY, JSON.stringify({ path, hunkIndex }));
   } catch {
     /* optional */
   }
@@ -239,7 +240,7 @@ export function writeCursor(path: string, hunkIndex: number) {
 
 export function readCursor(): GotoRequest | null {
   try {
-    return JSON.parse(sessionStorage.getItem(CURSOR_KEY) ?? "null");
+    return JSON.parse(session().getItem(CURSOR_KEY) ?? "null");
   } catch {
     return null;
   }

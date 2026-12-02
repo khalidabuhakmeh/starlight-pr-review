@@ -10,6 +10,7 @@ import { shortcutFor } from "./keys.js";
 import { hunkRendering } from "./rendered.js";
 import { describeLines } from "./hunk-lines.js";
 import { fileTitle } from "./panel.js";
+import { local } from "./storage.js";
 
 export const WRAP_KEY = "pr-review:diff-wrap";
 export const SPLIT_KEY = "pr-review:diff-split";
@@ -63,8 +64,8 @@ export class DiffModal {
   private splitOn: boolean;
 
   constructor(private d: DiffModalDeps) {
-    this.wrapOn = localStorage.getItem(WRAP_KEY) !== "0"; // wrapped unless switched off: prose lines are long
-    this.splitOn = localStorage.getItem(SPLIT_KEY) === "1";
+    this.wrapOn = local().getItem(WRAP_KEY) !== "0"; // wrapped unless switched off: prose lines are long
+    this.splitOn = local().getItem(SPLIT_KEY) === "1";
   }
 
   get isOpen() {
@@ -304,12 +305,12 @@ export class DiffModal {
     const tools = h("div", "dm-tools");
     const wrapBox = this.toggle("Wrap lines", this.wrapOn && !this.splitOn, (v) => {
       this.wrapOn = v;
-      localStorage.setItem(WRAP_KEY, v ? "1" : "0");
+      local().setItem(WRAP_KEY, v ? "1" : "0");
       this.paint(file, hk, mine);
     });
     const splitBox = this.toggle("Side-by-side", this.splitOn, (v) => {
       this.splitOn = v;
-      localStorage.setItem(SPLIT_KEY, v ? "1" : "0");
+      local().setItem(SPLIT_KEY, v ? "1" : "0");
       wrapBox.input.checked = this.wrapOn || v;
       wrapBox.input.disabled = v;
       wrapBox.label.title = v ? "Side by side always wraps" : "";

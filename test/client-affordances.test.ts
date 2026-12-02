@@ -36,6 +36,7 @@ const mount = async (s = state()) => {
   api.status.mockResolvedValue({ enabled: true });
   api.state.mockResolvedValue(s);
   api.threads.mockResolvedValue({ threads: [], reviews: [], comments: [], fetchedAt: "", cached: false });
+  drawer?.destroy(); // a second mount in one test must not leave the first drawer's timers running
   drawer = new Drawer();
   document.body.append(drawer.host);
   void drawer.load();

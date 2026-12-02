@@ -1,5 +1,6 @@
 /** ApiState cache in sessionStorage so the drawer can render instantly on a new page, then revalidate. No secrets in ApiState. */
 import type { ApiState } from "../shared/api.js";
+import { session } from "./storage.js";
 
 export const CACHE_KEY = "pr-review:state-cache";
 export const SCROLL_KEY = "pr-review:drawer-scroll";
@@ -17,7 +18,7 @@ export interface CacheIdentity {
 }
 export const identityOf = (s: ApiState): CacheIdentity => ({ repo: s.repo, pr: s.pr.number, head: s.pr.headRefOid });
 
-export function saveCache(s: ApiState, store: Pick<Storage, "setItem"> = sessionStorage) {
+export function saveCache(s: ApiState, store: Pick<Storage, "setItem"> = session()) {
   try {
     store.setItem(CACHE_KEY, JSON.stringify({ v: 2, identity: identityOf(s), state: s }));
   } catch {
@@ -25,7 +26,7 @@ export function saveCache(s: ApiState, store: Pick<Storage, "setItem"> = session
   }
 }
 
-export function loadCacheEntry(store: Pick<Storage, "getItem"> = sessionStorage): { state: ApiState; identity: CacheIdentity } | null {
+export function loadCacheEntry(store: Pick<Storage, "getItem"> = session()): { state: ApiState; identity: CacheIdentity } | null {
   try {
     const j = JSON.parse(store.getItem(CACHE_KEY) ?? "null");
     const s = j?.v === 2 ? (j.state as ApiState) : null;
@@ -37,13 +38,13 @@ export function loadCacheEntry(store: Pick<Storage, "getItem"> = sessionStorage)
     return null;
   }
 }
-export function loadCache(store: Pick<Storage, "getItem"> = sessionStorage): ApiState | null {
+export function loadCache(store: Pick<Storage, "getItem"> = session()): ApiState | null {
   return loadCacheEntry(store)?.state ?? null;
 }
 
 const PER_PR_KEYS = ["pr-review:source-only", "pr-review:cursor", "pr-review:goto", "pr-review:panel", SCROLL_KEY, "pr-review:drawer-html", "pr-review:dir"];
 /** A different PR is being served: forget everything that referred to the old one. */
-export function clearPerPrState(store: Pick<Storage, "removeItem" | "key" | "length"> = sessionStorage) {
+export function clearPerPrState(store: Pick<Storage, "removeItem" | "key" | "length"> = session()) {
   try {
     const drop: string[] = [...PER_PR_KEYS];
     for (let i = 0; i < store.length; i++) {
@@ -57,7 +58,7 @@ export function clearPerPrState(store: Pick<Storage, "removeItem" | "key" | "len
   }
 }
 /** Same PR, new head: line anchors and per-change cursors may no longer exist. */
-export function clearStaleChangeState(store: Pick<Storage, "removeItem"> = sessionStorage) {
+export function clearStaleChangeState(store: Pick<Storage, "removeItem"> = session()) {
   try {
     ["pr-review:source-only", "pr-review:cursor", "pr-review:goto", "pr-review:dir"].forEach((k) => store.removeItem(k));
   } catch {
@@ -65,7 +66,7 @@ export function clearStaleChangeState(store: Pick<Storage, "removeItem"> = sessi
   }
 }
 
-export function clearCache(store: Pick<Storage, "removeItem"> = sessionStorage) {
+export function clearCache(store: Pick<Storage, "removeItem"> = session()) {
   try {
     store.removeItem(CACHE_KEY);
   } catch {

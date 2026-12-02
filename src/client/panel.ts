@@ -11,6 +11,7 @@ import { bucketOf, computeProgress, progressLabel } from "./viewed-model.js";
 import type { ViewedStore } from "./viewed.js";
 import { disposeBinaryPreview, renderBinaryPreview, renderTextDiff, type BlobPreviewDeps } from "./blob-preview.js";
 import type { Target } from "./nav.js";
+import { session } from "./storage.js";
 
 export interface SectionGroup {
   headingLine: number | null;
@@ -162,7 +163,7 @@ export class Panel {
 
   constructor(private deps: PanelDeps) {
     try {
-      const raw = JSON.parse(sessionStorage.getItem(UI_KEY) ?? "null");
+      const raw = JSON.parse(session().getItem(UI_KEY) ?? "null");
       if (raw) this.ui = { viewedOpen: !!raw.viewedOpen, expanded: raw.expanded ?? [], expandedViewed: raw.expandedViewed ?? [] };
     } catch {
       /* default */
@@ -288,7 +289,7 @@ export class Panel {
 
   private persist() {
     try {
-      sessionStorage.setItem(UI_KEY, JSON.stringify(this.ui));
+      session().setItem(UI_KEY, JSON.stringify(this.ui));
     } catch {
       /* private mode */
     }
