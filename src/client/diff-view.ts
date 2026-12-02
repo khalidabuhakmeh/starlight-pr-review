@@ -125,6 +125,16 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   if (text !== undefined) e.textContent = text;
   return e;
 };
+const plusIcon = (): SVGSVGElement => {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 16 16", width: "12", height: "12", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "aria-hidden": "true", focusable: "false" })) svg.setAttribute(k, v);
+  svg.setAttribute("class", "pdv-plus-icon");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M8 3.5v9M3.5 8h9");
+  svg.append(p);
+  return svg;
+};
 const styleEl = (): HTMLStyleElement => {
   const s = el("style");
   s.textContent = DIFF_VIEW_CSS;
@@ -186,7 +196,8 @@ export function renderHunkDiff(hunk: ApiDiffHunk, opts: HunkDiffOptions): HTMLEl
     if (both || only === "old") gut.append(Object.assign(el("span", "pdv-no", l.oldNo === undefined ? "" : String(l.oldNo)), { ariaHidden: "true" }));
     if (both || only === "new") gut.append(Object.assign(el("span", "pdv-no", l.newNo === undefined ? "" : String(l.newNo)), { ariaHidden: "true" }));
     for (const n of gut.children) n.setAttribute("aria-hidden", "true");
-    const plus = el("button", "pdv-plus", "+");
+    const plus = el("button", "pdv-plus");
+    plus.append(plusIcon());
     plus.type = "button";
     plus.dataset.side = side;
     plus.dataset.line = String(no);
@@ -340,8 +351,10 @@ export const DIFF_VIEW_CSS = `
 .pdv-del { --row-bg: color-mix(in srgb, var(--sl-color-red, #d4443c) 20%, ${SURFACE2}); }
 .pdv-gut { position: sticky; left: 0; z-index: 1; flex: none; display: flex; align-items: flex-start; width: 7.4em; padding-left: 4px; background: var(--row-bg); }
 .pdv-no { width: 3.2em; padding: 0 6px; text-align: right; color: ${MUTED}; user-select: none; font-variant-numeric: tabular-nums; }
-.pdv-plus { position: absolute; margin: 1px 0 0 0; left: 0; width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border-radius: 6px; border: 1px solid transparent; background: transparent; color: ${ACCENT}; font: 600 14px/1 ${FONT}; cursor: pointer; opacity: 0; }
-.pdv-row:hover .pdv-plus, .pdv-row:focus-within .pdv-plus, .pdv-plus:focus-visible { opacity: 1; background: ${SURFACE}; border-color: ${BORDER}; }
+.pdv-plus { position: absolute; margin: 1px 0 0 0; left: 0; width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border-radius: 6px; border: 1px solid transparent; background: transparent; color: ${ACCENT}; line-height: 0; cursor: pointer; opacity: 0; }
+.pdv-row:hover .pdv-plus, .pdv-row:focus-within .pdv-plus, .pdv-plus:focus-visible { opacity: 1; background: color-mix(in srgb, ${ACCENT} 16%, ${SURFACE}); }
+.pdv-plus:hover:not(:disabled) { background: color-mix(in srgb, ${ACCENT} 28%, ${SURFACE}); }
+.pdv-plus-icon { display: block; flex: none; }
 .pdv-plus:disabled { cursor: not-allowed; color: ${MUTED}; }
 .pdv-plus:disabled:hover { opacity: 0.45; }
 @media (hover: none) { .pdv-plus:not(:disabled) { opacity: 0.7; } }

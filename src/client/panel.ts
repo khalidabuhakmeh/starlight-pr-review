@@ -172,6 +172,7 @@ export class Panel {
     this.filterInput.setAttribute("aria-label", "Filter changed files by title or path");
     this.filterInput.addEventListener("input", () => {
       this.filter = this.filterInput.value;
+      this.goCurrent.setAttribute("aria-pressed", "false");
       this.renderLists();
     });
     this.filterInput.addEventListener("keydown", (e) => {
@@ -183,12 +184,14 @@ export class Panel {
       }
     });
     this.goCurrent.type = "button";
+    this.goCurrent.setAttribute("aria-pressed", "false");
     this.goCurrent.title = "Scroll the list to the page you are on";
     this.goCurrent.addEventListener("click", () => {
       this.filterInput.value = "";
       this.filter = "";
       this.renderLists();
       this.root.querySelector(".current")?.scrollIntoView({ block: "center" });
+      this.goCurrent.setAttribute("aria-pressed", "true");
     });
     const head = el("div", "panel-head");
     const tools = el("div", "panel-tools");
@@ -333,7 +336,7 @@ export class Panel {
     toggle.hidden = nViewed === 0 && !this.filter; // an empty section is not shown
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", String(this.ui.viewedOpen));
-    toggle.textContent = `${this.ui.viewedOpen ? "▾" : "▸"} Viewed (${nViewed})`;
+    toggle.append(icon("chevron"), el("span", "", `Viewed (${nViewed})`));
     toggle.addEventListener("click", () => {
       this.ui.viewedOpen = !this.ui.viewedOpen;
       this.persist();
@@ -467,7 +470,10 @@ export class Panel {
     }
     if (f.patch) {
       const open = this.diffOpen.has(f.path);
-      const b = el("button", "diff-toggle", open ? "Hide diff" : "Show diff");
+      // the same component as a change row's "Diff" button (secondary button, code icon); the label flips with the state
+      const b = el("button", "diff-toggle");
+      const label = el("span", "", open ? "Hide diff" : "Show diff");
+      b.append(icon("code"), label);
       b.type = "button";
       b.setAttribute("aria-expanded", String(open));
       const box = el("div", "diff-box");
@@ -477,7 +483,7 @@ export class Panel {
         const now = !this.diffOpen.has(f.path);
         if (now) this.diffOpen.add(f.path);
         else this.diffOpen.delete(f.path);
-        b.textContent = now ? "Hide diff" : "Show diff";
+        label.textContent = now ? "Hide diff" : "Show diff";
         b.setAttribute("aria-expanded", String(now));
         box.hidden = !now;
         if (now && !box.firstChild) box.append(renderTextDiff(f.patch!));

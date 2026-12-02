@@ -13,11 +13,21 @@
   --prr-border: var(--sl-color-hairline, #8884);
   --prr-border-strong: var(--sl-color-gray-5, #8886);
   --prr-text: var(--sl-color-text, #353841);
-  --prr-muted: var(--sl-color-gray-3, #545861);
+  --prr-muted: color-mix(in srgb, var(--prr-text) 76%, var(--prr-surface)); /* AA on surface and on every fill below, both themes */
   --prr-accent: var(--prr-site-accent, var(--sl-color-accent, #1a5bb7));
   --prr-accent-tint: color-mix(in srgb, var(--prr-accent) 18%, transparent);
-  --prr-primary-bg: var(--prr-accent);
-  --prr-primary-fg: var(--sl-color-black, #fff); /* inverts with the theme: white on blue (light), ink on light blue (dark) */
+  --prr-accent-fg: color-mix(in srgb, var(--sl-color-text-accent, var(--prr-accent)) 70%, var(--prr-text)); /* the accent as TEXT: Starlight's own text-accent, tuned for contrast in both themes */
+  --prr-primary-bg: color-mix(in srgb, var(--prr-accent) 78%, #000); /* darkened so white text keeps AA on any mid-tone accent */
+  --prr-primary-fg: #fff;
+  /* affordance tokens: soft fills (no heavy outlines). Fills are mixes of the text colour into the surface, so both themes work. */
+  --prr-fill: color-mix(in srgb, var(--prr-text) 8%, var(--prr-surface));
+  --prr-fill-hover: color-mix(in srgb, var(--prr-text) 14%, var(--prr-surface));
+  --prr-fill-active: color-mix(in srgb, var(--prr-text) 20%, var(--prr-surface));
+  --prr-ok-bg: var(--sl-color-green-low, #d6f0dc); --prr-ok-fg: var(--sl-color-green-high, #0b5a22);
+  --prr-bad-bg: var(--sl-color-red-low, #fbdcdc); --prr-bad-fg: var(--sl-color-red-high, #8a1313);
+  --prr-warn-bg: var(--sl-color-orange-low, #fbe5c8); --prr-warn-fg: var(--sl-color-orange-high, #6d3a00);
+  --prr-input-bg: color-mix(in srgb, var(--prr-text) 5%, var(--prr-surface));
+  --prr-input-border: color-mix(in srgb, var(--prr-text) 32%, transparent);
   --prr-radius: 12px;
   --prr-radius-sm: 6px;
   --prr-pill: 999rem;
@@ -44,7 +54,6 @@ aside.drawer.collapsed { width: 34px; overflow: hidden; }
 .rail { display: none; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0; height: 100%; }
 .collapsed .rail { display: flex; }
 .collapsed .full { display: none; }
-.rail span.vt { writing-mode: vertical-rl; font-weight: 600; letter-spacing: .04em; color: var(--sl-color-gray-2, #555); }
 .resize { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
 .resize:hover, .resize.drag { background: color-mix(in srgb, var(--prr-accent) 40%, transparent); }
 .collapsed .resize { display: none; }
@@ -271,7 +280,7 @@ aside.drawer.docked .resize { left: -4px; }
 
 /* ---- rail: draft count and mini progress at a glance ---- */
 .rail-drafts { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; min-width: 22px; padding: 2px 0; border-radius: var(--prr-pill); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--prr-accent) 18%, transparent); border: 1px solid var(--prr-accent); }
-.rail-prog { position: relative; width: 6px; height: 44px; flex: none; border-radius: 3px; background: var(--prr-border-strong); overflow: hidden; }
+.rail-prog { flex: none; }
 .rail-prog-fill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--prr-accent); }
 
 /* ---- filter empty state and link-style buttons ---- */
@@ -423,6 +432,85 @@ footer.foot { border-top: 1px solid var(--prr-border); }
 .dm-body { padding: 0 24px 24px; }
 .dm-actions .link-btn { font-size: 12px; }
 .dm-stat { font-weight: 500; }
+
+/* ================= affordances: controls look like controls, labels like labels ================= */
+/* secondary button: a soft fill at rest, clear hover and pressed states */
+button:where(:not(:disabled)) { background: var(--prr-fill); }
+button:hover:not(:disabled), button.link-btn:hover:not(:disabled) { background: var(--prr-fill-hover); }
+button:active:not(:disabled) { background: var(--prr-fill-active); }
+/* buttons that are deliberately not boxed: disclosure arrows, row/section links, text links, the primary and the round gutter button */
+.twisty, .sec-link, .change-link, .draft-go, button.link-btn, .bucket-toggle.plain { background: transparent; }
+.twisty:hover:not(:disabled), .sec-link:hover:not(:disabled), .change-link:hover:not(:disabled), .draft-go:hover:not(:disabled) { background: transparent; }
+button.link-btn { color: var(--sl-color-text-accent, var(--prr-accent)); }
+button.link-btn:hover:not(:disabled) { background: var(--prr-accent-tint); }
+button.primary { background: var(--prr-primary-bg); }
+button.primary:active:not(:disabled) { filter: brightness(.92); }
+button.danger { background: var(--prr-bad-bg); }
+.gutter-btn { background: var(--prr-primary-bg); }
+/* toggles: pressed gets an accent tint */
+button[aria-pressed="true"]:not(:disabled) { background: color-mix(in srgb, var(--prr-accent) 22%, var(--prr-surface)); color: var(--prr-text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--prr-accent) 55%, transparent); }
+button[aria-pressed="true"]:hover:not(:disabled) { background: color-mix(in srgb, var(--prr-accent) 30%, var(--prr-surface)); }
+button.go-current { color: var(--prr-text); }
+/* icon buttons: a 28px hit area, the SVG centred by grid; hover and focus get a background */
+.icon-btn { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; flex: none; line-height: 0; color: var(--prr-muted); }
+.icon-btn { background: transparent; }
+.icon-btn:hover:not(:disabled) { background: var(--prr-fill-hover); color: var(--prr-text); }
+.icon-btn:focus-visible { background: var(--prr-fill-hover); color: var(--prr-text); }
+.icon-btn svg, svg.icon { display: block; }
+button.help-btn { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--prr-radius-sm); background: transparent; font-size: 13px; line-height: 1; }
+button.help-btn:hover:not(:disabled) { background: var(--prr-fill-hover); color: var(--prr-text); }
+.seg { gap: 2px; }
+.seg .icon-btn { padding: 0; }
+.dm-actions .seg button:not(.icon-btn) { padding: 4px 10px; }
+.banner.tip button.x { width: 28px; height: 28px; padding: 0; margin: -6px 0; }
+.gutter-btn { display: grid; place-items: center; padding: 0; font-size: 0; line-height: 0; }
+.gutter-btn svg { display: block; }
+.rail .icon-btn { width: 28px; height: 28px; }
+button.dock-btn:hover:not(:disabled), button.change-diff-btn:hover:not(:disabled), button.diff-toggle:hover:not(:disabled) { background: var(--prr-fill-hover); }
+button.change-diff-btn, button.diff-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--prr-text); border-radius: var(--prr-radius-sm); padding: 0 8px; min-height: 22px; }
+button.diff-toggle { margin: 2px 0 2px 50px; font-size: 12px; }
+/* section headers (Viewed, Threads): a disclosure button with a rotating chevron */
+.bucket-toggle { display: flex; align-items: center; gap: 6px; }
+.bucket-toggle svg { transition: transform .12s ease; flex: none; }
+.bucket-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .bucket-toggle svg { transition: none; } }
+
+/* text inputs look like text boxes */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { background: var(--prr-input-bg); color: var(--prr-text); border: 1px solid var(--prr-input-border); border-radius: 6px; }
+input.filter, input.num { padding: 4px 8px; }
+textarea { padding: 6px 8px; }
+input::placeholder, textarea::placeholder { color: var(--prr-muted); opacity: 1; }
+input:not([type="checkbox"]):not([type="radio"]):focus-visible, textarea:focus-visible, select:focus-visible, input.filter:focus { outline: 2px solid var(--prr-accent); outline-offset: 0; border-color: var(--prr-accent); }
+input.filter { border: 1px solid var(--prr-input-border); }
+
+/* labels: one soft pill component (tinted fill, no border) for statuses, tags, draft kinds and the dry-run notice */
+.chip, .tag, .meta-line .dry, .bot-tag, .ok-badge { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border: 0; border-radius: 5px; font-size: 11px; line-height: 16px; font-weight: 500; white-space: nowrap; background: var(--prr-surface-2); color: var(--prr-muted); }
+.chip { width: 68px; flex: none; }
+.chip-modified, .chip-changed, .chip-copied, .chip-unchanged { background: var(--prr-fill); color: var(--prr-muted); }
+.chip-added { background: var(--prr-ok-bg); color: var(--prr-ok-fg); }
+.chip-removed { background: var(--prr-bad-bg); color: var(--prr-bad-fg); }
+.chip-renamed { background: var(--prr-accent-tint); color: var(--prr-text); }
+.chip.kind-line, .chip.kind-file, .chip.kind-reply { width: auto; padding: 1px 6px; background: var(--prr-accent-tint); color: var(--prr-text); font-size: 11px; }
+.tag { background: var(--prr-fill); color: var(--prr-muted); }
+.meta-line .dry { background: var(--prr-warn-bg); color: var(--prr-warn-fg); font-weight: 600; }
+.meta-line .dry.mock { background: var(--prr-accent-tint); color: var(--prr-text); }
+.meta-line > .dry::before { content: none; }
+
+/* keys */
+kbd, .help kbd { font: 500 11px/16px var(--prr-mono); padding: 0 5px; border: 1px solid var(--prr-border-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--prr-fill); color: var(--prr-text); }
+
+/* collapsed rail: "#n · title" label and the progress count */
+.rail { gap: 6px; }
+.rail .vt { flex: 0 1 auto; min-height: 0; max-height: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; writing-mode: vertical-rl; font-weight: 600; letter-spacing: .02em; color: var(--prr-muted); }
+.rail-prog { display: flex; flex-direction: column; align-items: center; gap: 3px; width: auto; height: auto; background: none; border-radius: 0; overflow: visible; color: var(--prr-muted); }
+.rail-count { font-size: 10px; line-height: 14px; font-weight: 500; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.rail-done { display: grid; place-items: center; color: var(--prr-accent-fg, var(--prr-accent)); }
+.rail-track { position: relative; display: block; width: 3px; height: 28px; border-radius: 2px; background: color-mix(in srgb, var(--prr-text) 14%, transparent); overflow: hidden; }
+.rail-prog.done .rail-count { color: var(--prr-accent-fg, var(--prr-accent)); }
+.rail-prog.done .rail-track { background: var(--prr-accent); }
+/* the page gutter's add-comment button: a filled round icon button, not a quiet one */
+.icon-btn.gutter-btn, .icon-btn.gutter-btn:hover:not(:disabled), .icon-btn.gutter-btn:focus-visible { width: 24px; height: 24px; border-radius: 50%; background: var(--prr-primary-bg); color: var(--prr-primary-fg); }
+.icon-btn.gutter-btn:hover:not(:disabled) { filter: brightness(1.15); }
 
 /* ================= scroll-spy: the change the reader is looking at (state is aria-current / data-current; tokens only) ================= */
 li.change[aria-current="true"] { position: relative; background: color-mix(in srgb, var(--prr-accent) 16%, transparent); border-radius: var(--prr-radius-sm); }

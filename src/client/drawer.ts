@@ -1,7 +1,7 @@
 /** The review drawer: a fixed right overlay inside one Shadow DOM host. Never touches the page layout. */
 import css from "./styles.css?inline";
 import { api, bootstrap, isMock, type ApiError } from "./api.js";
-import { button, icon } from "./dom.js";
+import { button, icon, iconButton } from "./dom.js";
 import { defaultBlobApi, openImageDiff, type BlobPreviewDeps, type ImageDiffHandle } from "./blob-preview.js";
 import type { ApiFile, ApiHunk, ApiState } from "../shared/api.js";
 import { Anchor, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, findTarget, type Target } from "./nav.js";
@@ -157,14 +157,14 @@ export class Drawer {
   private includeViewed = sessionStorage.getItem("pr-review:incl-viewed") === "1";
   private unKeys?: () => void;
   private helpEl?: HTMLElement;
-  private prev = h("button", "", "↑");
-  private next = h("button", "", "↓");
+  private prev = iconButton("up", "Previous unviewed change");
+  private next = iconButton("down", "Next unviewed change");
   /** Thin progress under the byline (the panel keeps its own, screen-reader-only, copy of the full label). */
   private hbar = h("div", "hbar");
   private hfill = h("div", "hbar-fill");
   private counter = h("span", "meta");
-  private collapseBtn = h("button", "", "»");
-  private railBtn = h("button", "", "«");
+  private collapseBtn = iconButton("chevrons-right", "Collapse PR review (Esc)");
+  private railBtn = iconButton("chevrons-left", "Expand PR review");
   /** Dock toggle: the label says what pressing it does, in place. Overlay is the default. */
   private dockBtn = h("button", "dock-btn", "Dock");
   private docked = localStorage.getItem(DOCK_KEY) === "1";
@@ -172,6 +172,10 @@ export class Drawer {
   private railDrafts = h("span", "rail-drafts");
   private railProg = h("span", "rail-prog");
   private railFill = h("span", "rail-prog-fill");
+  private railCount = h("span", "rail-count");
+  private railDone = h("span", "rail-done");
+  /** The collapsed rail's vertical label: "#n · title" once the state is loaded, "PR review" before and on errors. */
+  private railTitle = h("span", "vt", "PR review");
   /** The tip's first-session decision, taken once per drawer so re-renders do not count sessions again. */
   private tipOn = shouldShowTip();
   /** Polite live region: screen readers hear where a navigation landed. */
@@ -247,14 +251,17 @@ export class Drawer {
     resize.setAttribute("aria-label", "Resize review drawer");
     resize.tabIndex = 0;
     const rail = h("div", "rail");
-    this.railBtn.title = "Expand PR review";
-    this.railBtn.setAttribute("aria-label", "Expand PR review");
     this.railDrafts.hidden = true;
     this.railProg.setAttribute("role", "progressbar");
     this.railProg.setAttribute("aria-valuemin", "0");
-    this.railProg.append(this.railFill);
+    this.railProg.setAttribute("aria-valuemin", "0");
+    const track = h("span", "rail-track");
+    track.append(this.railFill);
+    this.railDone.append(icon("check", undefined, 12));
+    this.railDone.hidden = true;
+    this.railProg.append(this.railDone, this.railCount, track);
     this.railProg.hidden = true;
-    rail.append(this.railBtn, this.railDrafts, this.railProg, Object.assign(h("span", "vt", "PR review")));
+    rail.append(this.railBtn, this.railProg, this.railDrafts, this.railTitle);
     const full = (this.fullEl = h("div", "full"));
     this.footerEl.append(this.footCount, this.submitBtn);
     full.append(this.headerEl, this.bodyEl, this.draftsEl, this.footerEl);
@@ -956,7 +963,19 @@ export class Drawer {
     d.style.maxHeight = `${Math.max(120, Math.round(a.height - top - 8))}px`;
   }
 
+  /** The rail's label and the expand button's name. Text only: the PR title is never parsed as HTML. */
+  private updateRailTitle() {
+    const s = this.state;
+    const label = s ? `#${s.pr.number} · ${s.pr.title}` : "PR review";
+    this.railTitle.textContent = label;
+    this.railTitle.title = s ? label : "";
+    const name = s ? `Expand review of PR #${s.pr.number}: ${s.pr.title}` : "Expand PR review";
+    this.railBtn.setAttribute("aria-label", name);
+    this.railBtn.title = name;
+  }
+
   private updateCounter() {
+    this.updateRailTitle();
     const s = this.state;
     if (!s) return;
     const p = computeProgress(s.files);
@@ -974,12 +993,17 @@ export class Drawer {
     this.railProg.setAttribute("aria-valuemax", String(p.total));
     this.railProg.setAttribute("aria-valuenow", String(p.viewed));
     this.railProg.setAttribute("aria-label", progressLabel(s.files));
+    this.railProg.setAttribute("aria-valuetext", progressLabel(s.files));
     this.railProg.title = progressLabel(s.files);
+    this.railCount.textContent = `${p.viewed}/${p.total}`;
+    this.railDone.hidden = !(p.total > 0 && p.viewed >= p.total);
+    this.railProg.classList.toggle("done", !this.railDone.hidden);
     this.prev.disabled = this.next.disabled = !allChanges(s.files).length;
   }
 
   private renderHeader(err?: string) {
     const s = this.state;
+    this.updateRailTitle();
     // line 1: "PR #5 · title" (a link, underlined on hover only) and the controls
     const top = h("div", "bar head-line");
     const title = h("span", "title grow");
@@ -1070,13 +1094,12 @@ export class Drawer {
       const k = (t: string) => Object.assign(h("kbd"), { textContent: t });
       tip.append(h("span", "grow"), "");
       tip.firstElementChild!.append(k("j"), " ", k("k"), " move between changes · ", k("v"), " viewed · ", k("?"), " help");
-      const x = button("×", () => {
+      const x = iconButton("close", "Dismiss tip", () => {
         localStorage.setItem(HINT_KEY, "1");
         this.tipOn = false;
         tip.remove();
-      }, "x");
+      }, "x", 12);
       x.title = "Dismiss";
-      x.setAttribute("aria-label", "Dismiss tip");
       tip.append(x);
       this.headerEl.append(tip);
     }

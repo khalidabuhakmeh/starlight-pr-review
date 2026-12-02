@@ -94,7 +94,9 @@ describe("the diff modal", () => {
     expect(m.querySelector(".dm-stat")!.textContent).toBe("+2 −1");
     expect(m.querySelector(".pdv .pdv-add .pdv-text")!.textContent).toContain("new " + A);
     expect(document.documentElement.style.overflow).toBe("hidden");
-    expect([...m.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Prev", "Next", "Show on page", "Comment on the file", "✕"]));
+    expect([...m.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Prev", "Next", "Show on page", "Comment on the file", ""]));
+    const x = m.querySelector<HTMLButtonElement>(".dm-close")!; // an SVG icon button, not a glyph
+    expect([x.getAttribute("aria-label"), x.querySelectorAll("svg").length, x.textContent]).toEqual(["Close diff", 1, ""]);
     expect(m.querySelector("a")!.getAttribute("href")).toContain("github.com");
   });
 

@@ -156,7 +156,9 @@ describe("calmer header", () => {
   it("Prev and Next are arrow buttons with tooltips; include-viewed lives in the shortcuts popover", async () => {
     const d = await mount();
     const [prev, next] = [...d.shadow.querySelectorAll<HTMLButtonElement>(".seg button")];
-    expect([prev!.textContent, next!.textContent]).toEqual(["↑", "↓"]);
+    expect([prev!.textContent, next!.textContent]).toEqual(["", ""]); // SVG icons, not text glyphs
+    expect([prev!, next!].every((b) => b.querySelectorAll("svg[viewBox='0 0 16 16']").length === 1 && b.classList.contains("icon-btn"))).toBe(true);
+    expect(prev!.getAttribute("aria-label")).toBe("Previous unviewed change");
     expect(prev!.title).toBe("Previous unviewed change (k)");
     expect(d.shadow.querySelector("header .opt")).toBeNull();
     d.shadow.querySelector<HTMLButtonElement>("button.help-btn")!.click();
