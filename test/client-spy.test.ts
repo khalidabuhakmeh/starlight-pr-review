@@ -381,3 +381,41 @@ describe("KeepVisible guards", () => {
     expect(kv.allowed()).toBe(false);
   });
 });
+
+describe("rebuilding when the current block is gone", () => {
+  it("tells the drawer nothing is current, so the marks can be cleared", () => {
+    const els = mkEls(2);
+    let shown = els.slice();
+    const picks: Array<string | null> = [];
+    const spy = new ScrollSpy({ blocks: () => shown.map((el, i) => ({ key: k(i), el })), onCurrent: (x) => picks.push(x), paused: () => false, now: () => t, scrollEvents: new EventTarget() });
+    spy.rebuild();
+    spans(els[1]!, true, 300);
+    flush();
+    expect(picks).toEqual([k(1)]);
+    shown = [els[0]!]; // a variant switch hid the current block
+    spy.rebuild();
+    expect(picks).toEqual([k(1), null]);
+    expect(spy.current).toBeNull();
+  });
+  it("another block may take over at once (no dwell after the current one vanished)", () => {
+    const els = mkEls(2);
+    let shown = els.slice();
+    const picks: Array<string | null> = [];
+    const spy = new ScrollSpy({ blocks: () => shown.map((el, i) => ({ key: k(i), el })), onCurrent: (x) => picks.push(x), paused: () => false, now: () => t, scrollEvents: new EventTarget() });
+    spy.rebuild();
+    spans(els[1]!, true, 300);
+    flush();
+    shown = [els[0]!];
+    spy.rebuild();
+    spans(els[0]!, true, 300);
+    flush();
+    expect(picks).toEqual([k(1), null, k(0)]);
+  });
+  it("a rebuild that keeps the current block says nothing", () => {
+    const { els, picks, spy } = setup();
+    spans(els[0]!, true, 300);
+    flush();
+    spy.rebuild();
+    expect(picks).toEqual([k(0)]);
+  });
+});

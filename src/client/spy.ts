@@ -114,7 +114,12 @@ export class ScrollSpy {
     this.spanning.clear();
     this.below.clear();
     this.view.clear();
-    if (this.cur && !this.blocks.some((b) => b.key === this.cur)) this.cur = null;
+    if (this.cur && !this.blocks.some((b) => b.key === this.cur)) {
+      // its block is gone (a tab or variant switch hid it): nothing is current any more, and the drawer must stop saying so
+      this.cur = null;
+      this.lastSwitch = -Infinity; // and whichever block shows next may take over at once
+      this.d.onCurrent(null);
+    }
     if (this.pinned && !this.blocks.some((b) => b.key === this.pinned!.key)) this.pinned = null;
     this.listen();
     const IO = (globalThis as { IntersectionObserver?: typeof IntersectionObserver }).IntersectionObserver;
