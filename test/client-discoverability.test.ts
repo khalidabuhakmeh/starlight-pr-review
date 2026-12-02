@@ -76,7 +76,7 @@ describe("discoverability", () => {
     const d = await mount();
     const tip = d.shadow.querySelector(".banner.tip")!;
     expect(tip.textContent).toContain("move between changes");
-    [...tip.querySelectorAll("button")].find((b) => b.textContent === "Got it")!.click();
+    [...tip.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Dismiss tip")!.click();
     expect(d.shadow.querySelector(".banner.tip")).toBeNull();
     expect(localStorage.getItem("pr-review:hint-seen")).toBe("1");
     d.destroy();

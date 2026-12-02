@@ -103,16 +103,44 @@ export class DiffModal {
     wrap.addEventListener("pointerdown", (e) => {
       if (e.target === wrap) this.close();
     });
-    wrap.addEventListener("keydown", this.onTrap);
+    // document-level, so Tab (or a stray focus) outside the dialog cannot bypass the trap
+    document.addEventListener("keydown", this.onTrap, true);
+    document.addEventListener("focusin", this.onFocusIn, true);
     document.addEventListener("keydown", this.onKey);
     this.prevOverflow = document.documentElement.style.overflow;
     document.documentElement.style.overflow = "hidden"; // no page scroll behind it
     this.d.root.append(wrap);
   }
 
-  /** Tab stays inside the dialog (not while a comment is being written in the drawer beside it). */
+  private inside(path: EventTarget[] | undefined, target: EventTarget | null): boolean {
+    const dlg = this.dlg;
+    return !!dlg && (path ? path.includes(dlg) : dlg.contains(target as Node | null));
+  }
+
+  /** A stable place for focus when the element that had it is gone (the diff body, else the dialog itself). */
+  focusInside() {
+    const t = this.body ?? this.dlg;
+    if (t) {
+      if (!t.hasAttribute("tabindex")) t.tabIndex = -1;
+      t.focus({ preventScroll: true });
+    }
+  }
+
+  /** While modal (not beside the composer), focus cannot leave the dialog: it is pulled back. */
+  private onFocusIn = (e: FocusEvent) => {
+    if (!this.wrap || this.composing || !this.dlg) return;
+    if (this.inside(e.composedPath?.(), e.target)) return;
+    this.focusInside();
+  };
+
+  /** Tab stays inside the dialog, wherever focus is (not while a comment is being written in the drawer beside it). */
   private onTrap = (e: KeyboardEvent) => {
-    if (e.key !== "Tab" || this.composing || !this.dlg) return;
+    if (e.key !== "Tab" || this.composing || !this.dlg || !this.wrap) return;
+    if (!this.inside(e.composedPath?.(), e.target)) {
+      e.preventDefault();
+      this.focusInside();
+      return;
+    }
     const items = [...this.dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => !x.hidden && !x.closest("[hidden]"));
     if (!items.length) {
       e.preventDefault();
@@ -159,6 +187,11 @@ export class DiffModal {
     this.wrap.classList.toggle("beside", on);
     this.wrap.style.right = on ? `${this.d.reserve()}px` : "";
     this.dlg?.setAttribute("aria-modal", on ? "false" : "true");
+    // back to modal: if focus was left behind (the control that had it is gone), bring it inside
+    if (!on && this.dlg) {
+      const a = (this.dlg.getRootNode() as Document | ShadowRoot).activeElement;
+      if (!a || !this.dlg.contains(a)) this.focusInside();
+    }
   }
 
   close() {
@@ -167,6 +200,8 @@ export class DiffModal {
     this.wrap = undefined;
     this.gen++;
     document.removeEventListener("keydown", this.onKey);
+    document.removeEventListener("keydown", this.onTrap, true);
+    document.removeEventListener("focusin", this.onFocusIn, true);
     document.documentElement.style.overflow = this.prevOverflow;
     this.disposeWidgets();
     const cur = this.cur;

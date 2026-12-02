@@ -88,8 +88,8 @@ describe("header", () => {
     const d = await mount();
     const line = d.shadow.querySelector("header .meta-line")!;
     expect(line.querySelector(".who-by")).not.toBeNull();
-    expect(line.textContent).toContain("DRY RUN");
-    expect(line.textContent).toMatch(/\d+ of \d+ changes viewed/);
+    expect(line.textContent).toContain("Dry run");
+    expect(line.textContent).toMatch(/\d+\/\d+ viewed/);
   });
   it("retires the tip after 3 sessions even when never dismissed", () => {
     const shown: boolean[] = [];

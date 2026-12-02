@@ -87,7 +87,7 @@ export function fileSection(f: FileX): { key: string; label: string } {
     const segs = f.url.split("/").filter(Boolean).slice(0, -1).slice(0, 2);
     if (segs.length) return { key: segs.join("/"), label: segs.map(pretty).join(" › ") };
   }
-  return { key: "~other", label: f.isPage ? "Top level" : "Other files" };
+  return f.isPage ? { key: "~pages", label: "Pages" } : { key: "~other", label: "Other files" };
 }
 /** Filter box semantics: every whitespace-separated term must appear in the title, route or path. */
 export function matchesFilter(f: FileX, q: string): boolean {
@@ -105,7 +105,10 @@ export function groupFiles<T extends FileX>(files: T[]): Array<{ key: string; la
     if (!g) m.set(s.key, (g = { key: s.key, label: s.label, files: [] }));
     g.files.push(f);
   }
-  return [...m.values()];
+  // top-level pages first, then the page groups in the order they appear; the files that are not pages come last
+  const all = [...m.values()];
+  const rank = (g: { key: string }) => (g.key === "~pages" ? 0 : g.key === "~other" ? 2 : 1);
+  return all.map((g, i) => ({ g, i })).sort((x, y) => rank(x.g) - rank(y.g) || x.i - y.i).map((x) => x.g);
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -310,6 +313,7 @@ export class Panel {
       } else frag.append(el("div", "meta empty", this.filter ? "No files match the filter." : files.length ? "Nothing left to review." : "No changed files."));
     }
     const toggle = el("button", "bucket-toggle");
+    toggle.hidden = nViewed === 0 && !this.filter; // an empty section is not shown
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", String(this.ui.viewedOpen));
     toggle.textContent = `${this.ui.viewedOpen ? "▾" : "▸"} Viewed (${nViewed})`;
@@ -319,7 +323,7 @@ export class Panel {
       this.renderLists();
     });
     frag.append(toggle);
-    if (this.ui.viewedOpen) frag.append(this.groupedList(viewed, "viewed"));
+    if (this.ui.viewedOpen && !toggle.hidden) frag.append(this.groupedList(viewed, "viewed"));
     this.lists.replaceChildren(frag);
     this.pruneWidgets(new Set([...this.lists.querySelectorAll<HTMLElement>("li.file[data-path]")].map((li) => li.dataset.path!)));
     if (sc && top) sc.scrollTop = top;
@@ -382,23 +386,27 @@ export class Panel {
       void this.deps.viewed?.set({ paths: [f.path], viewed: v }),
     );
     fileCheck.classList.add("file-check");
+    fileCheck.title = bucket === "viewed" ? "Viewed" : "Mark as viewed";
     const chip = el("span", `chip chip-${f.status}`, CHIP_WORD[f.status] ?? "Modified");
     const name = el("span", "fname");
-    name.title = f.path;
     const a = el("a", "link", fileTitle(f));
     if (f.isPage && f.url) a.href = f.url;
     else {
       a.href = f.diffUrl;
       a.target = "_blank";
       a.rel = "noreferrer noopener";
-      a.title = `${f.path} (open diff on GitHub)`;
     }
+    // one line: the title, then the muted path (or "old → new" for a rename); the full text is in the tooltip
+    const renamed = f.previousUrl && f.previousUrl !== f.url ? `${f.previousUrl} → ${f.url}` : f.previousPath && !f.isPage ? `${f.previousPath} → ${f.path}` : "";
+    const tail = renamed || fileTail(f);
+    const gone = f.disabled === "deleted" ? " Deleted: the page no longer exists; comment on GitHub." : "";
+    name.title = `${fileTitle(f)}${tail ? ` · ${tail}` : ""}${gone}`.trim();
+    a.title = f.isPage ? name.title : `${name.title} (opens the diff on GitHub)`;
     name.append(a);
-    const tail = fileTail(f);
     if (tail) name.append(el("span", "ftail", tail));
     const counts = el("span", "counts");
     counts.append(el("span", "add", `+${f.additions}`), document.createTextNode(" "), el("span", "del", `−${f.deletions}`));
-    head.append(tw, fileCheck, chip, name);
+    head.append(tw, chip, name);
     const n = this.counts.get(f.path) ?? 0;
     if (n) {
       const b = el("span", "draft-count");
@@ -409,11 +417,8 @@ export class Panel {
     }
     if (f.githubViewed === "VIEWED") head.append(Object.assign(el("span", "gh-viewed", "GH"), { title: "Marked Viewed on GitHub" }));
     else if (f.githubViewed === "DISMISSED") head.append(Object.assign(el("span", "gh-viewed dismissed", "GH changed"), { title: "Viewed on GitHub, but the file changed since" }));
-    head.append(counts);
+    head.append(counts, fileCheck); // the Viewed toggle sits at the right edge, like GitHub's
     li.append(head);
-    if (f.previousUrl && f.previousUrl !== f.url) li.append(el("div", "rename", `${f.previousUrl} → ${f.url}`));
-    else if (f.previousPath && !f.isPage) li.append(el("div", "rename", `${f.previousPath} → ${f.path}`));
-    if (f.disabled === "deleted") li.append(el("div", "note", "Deleted — page no longer exists; comment on GitHub."));
     if (!f.isPage) this.appendPreview(li, f);
     const err = this.deps.viewed?.syncErrors.get(f.path);
     if (err) li.append(Object.assign(el("div", "banner err", `Saved here, but GitHub's Viewed state did not sync: ${err}`), { role: "alert" }));
@@ -421,6 +426,11 @@ export class Panel {
       tw.addEventListener("click", () => {
         this.toggleIn(list, f.path);
         li.replaceWith(this.row(f, isCurrent, bucket));
+      });
+      head.classList.add("clickable");
+      head.addEventListener("click", (e) => {
+        if (e.target === tw || (e.target as Element).closest("a, input, button, label")) return;
+        tw.click();
       });
       if (open) li.append(this.sections(f, bucket));
     }
@@ -472,13 +482,6 @@ export class Panel {
       const cl = el("ul", "changes");
       for (const c of g.changes) {
         const item = el("li", "change");
-        if (c.hunk.fingerprint) {
-          item.append(
-            this.checkbox(c.hunk.viewed, c.hunk.viewed ? `Mark change ${c.k} as not viewed` : `Mark change ${c.k} as viewed`, (v) =>
-              void this.deps.viewed?.set({ fingerprints: [c.hunk.fingerprint], viewed: v }),
-            ),
-          );
-        }
         const b = el("button", "change-link", c.label);
         b.type = "button";
         b.dataset.hunk = String(c.hunk.index);
@@ -503,6 +506,13 @@ export class Panel {
           db.setAttribute("aria-haspopup", "dialog");
           db.addEventListener("click", () => this.deps.openDiff!(f.path, c.hunk.index, db));
           item.append(db);
+        }
+        if (c.hunk.fingerprint) {
+          item.append(
+            this.checkbox(c.hunk.viewed, c.hunk.viewed ? `Mark change ${c.k} as not viewed` : `Mark change ${c.k} as viewed`, (v) =>
+              void this.deps.viewed?.set({ fingerprints: [c.hunk.fingerprint], viewed: v }),
+            ),
+          );
         }
         cl.append(item);
       }

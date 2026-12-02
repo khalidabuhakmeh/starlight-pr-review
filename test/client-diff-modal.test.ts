@@ -232,13 +232,13 @@ describe("Wrap lines and Side-by-side", () => {
 });
 
 describe("the compact drawer row", () => {
-  it("is one line: checkbox, label, +/-, Diff, with no diff element inside it", async () => {
+  it("is one line: label, +/-, Diff, then the Viewed checkbox at the right edge, with no diff element inside it", async () => {
     const d = await mount();
     const row = d.shadow.querySelector<HTMLElement>("li.change")!;
     btn(d, A, 0).click();
     await flush();
     expect(row.querySelector(".pdv, .change-diff-box, .change-diff-head")).toBeNull();
-    expect([...row.children].map((c) => c.className.split(" ")[0])).toEqual(["vcheck", "change-link", "change-stat", "change-diff-btn"]);
+    expect([...row.children].map((c) => c.className.split(" ")[0])).toEqual(["change-link", "change-stat", "change-diff-btn", "vcheck"]);
     expect(row.querySelector(".change-stat")!.textContent).toBe("+2 −1");
     const link = row.querySelector<HTMLElement>(".change-link")!;
     expect(link.textContent).toBe("Change 1 · lines 5–6");
@@ -254,7 +254,7 @@ describe("the compact drawer row", () => {
   });
   it("the modal styles use only the --prr tokens and no bare --sl-font", () => {
     const css = readFileSync("src/client/styles.css", "utf8");
-    const dm = css.slice(css.indexOf("/* ---- the diff modal ---- */"));
+    const dm = css.slice(css.indexOf("/* ---- the diff modal ---- */"), css.indexOf("/* ================= calm pass"));
     expect(dm).not.toMatch(/var\(--sl-font(-mono)?\)/);
     expect(dm).not.toMatch(/--sl-color/);
     expect(css).toMatch(/prefers-reduced-motion: no-preference\)\s*\{\s*\.dm-wrap \{ animation/);
@@ -293,5 +293,79 @@ describe("Show on page", () => {
     const show = dm(d)!.querySelector<HTMLButtonElement>(".show-on-page")!;
     expect(show.disabled).toBe(true);
     expect(show.title).toContain("source only");
+  });
+});
+
+describe("focus containment", () => {
+  const plusAdd = (d: { shadow: ShadowRoot }) => d.shadow.querySelector<HTMLButtonElement>(".pdv .pdv-add button.pdv-plus")!;
+  const composerCancel = (d: { shadow: ShadowRoot }) => d.shadow.querySelector<HTMLButtonElement>(".composer .composer-actions button:not(.primary):not(.suggest-btn)")!;
+
+  it("modal: Tab pressed with focus outside the dialog does not bypass the trap", async () => {
+    const { d } = await openA0();
+    const page = document.createElement("button");
+    document.body.append(page);
+    page.focus();
+    const e = keydown(page, "Tab");
+    expect(e.defaultPrevented).toBe(true);
+    expect(dm(d)!.contains(d.shadow.activeElement)).toBe(true);
+    page.remove();
+  });
+
+  it("modal: a focusin outside the dialog is pulled back inside", async () => {
+    const { d } = await openA0();
+    const page = document.createElement("button");
+    document.body.append(page);
+    page.focus();
+    await flush();
+    expect(dm(d)!.contains(d.shadow.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(page);
+    page.remove();
+  });
+
+  it("beside the composer: aria-modal is false and nothing traps or pulls focus; closing the composer restores both", async () => {
+    const { d } = await openA0();
+    plusAdd(d).click();
+    await flush();
+    expect(dm(d)!.getAttribute("aria-modal")).toBe("false");
+    const ta = d.shadow.querySelector<HTMLTextAreaElement>(".composer textarea:not(.mono)")!;
+    ta.focus();
+    const page = document.createElement("button");
+    document.body.append(page);
+    page.focus();
+    await flush();
+    expect(document.activeElement).toBe(page); // not pulled back while beside
+    expect(keydown(page, "Tab").defaultPrevented).toBe(false); // and not trapped
+    page.remove();
+    composerCancel(d).click();
+    await flush();
+    expect(dm(d)!.getAttribute("aria-modal")).toBe("true");
+    expect(d.shadow.querySelector(".dm-wrap")!.classList.contains("beside")).toBe(false);
+    const stray = document.createElement("button");
+    document.body.append(stray);
+    expect(keydown(stray, "Tab").defaultPrevented).toBe(true); // trapped again
+    stray.remove();
+  });
+
+  it("closing the composer returns focus to the line button when it is still there", async () => {
+    const { d } = await openA0();
+    plusAdd(d).focus();
+    plusAdd(d).click();
+    await flush();
+    composerCancel(d).click();
+    await flush();
+    expect(d.shadow.activeElement).toBe(plusAdd(d));
+  });
+
+  it("closing the composer when the button that opened it is gone focuses a stable element inside the dialog", async () => {
+    const { d } = await openA0();
+    plusAdd(d).focus();
+    plusAdd(d).click();
+    await flush();
+    d.shadow.querySelector(".dm .pdv")!.replaceWith(document.createElement("div")); // the diff repainted; the line button no longer exists
+    composerCancel(d).click();
+    await flush();
+    const a = d.shadow.activeElement!;
+    expect(dm(d)!.contains(a)).toBe(true);
+    expect(a.classList.contains("dm-body")).toBe(true);
   });
 });

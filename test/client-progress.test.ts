@@ -40,7 +40,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const labels = (d: { shadow: ShadowRoot }) => [d.shadow.querySelector(".controls .meta, header .bar .meta:last-of-type")?.textContent, d.shadow.querySelector(".progress-text")!.textContent];
-const headerCounter = (d: { shadow: ShadowRoot }) => [...d.shadow.querySelectorAll("header .bar .meta")].map((e) => e.textContent).find((t) => /changes viewed/.test(t ?? ""));
+const headerCounter = (d: { shadow: ShadowRoot }) => d.shadow.querySelector("header .meta-line > span.meta")!.getAttribute("title"); // the compact "2/5 viewed" carries the full label as its tooltip and accessible name
 
 describe("one progress label", () => {
   it("is 'N of M changes viewed', counting a file without changes as one change", () => {
