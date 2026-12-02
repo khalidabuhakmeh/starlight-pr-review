@@ -8,6 +8,7 @@ import { button, h } from "./dom.js";
 import { disposeHunkDiff, frontmatterSummary, renderDiffNote, renderHunkDiff, type DiffLoader } from "./diff-view.js";
 import { shortcutFor } from "./keys.js";
 import { hunkRendering } from "./rendered.js";
+import { describeLines } from "./hunk-lines.js";
 import { fileTitle } from "./panel.js";
 
 export const WRAP_KEY = "pr-review:diff-wrap";
@@ -44,16 +45,8 @@ let seq = 0;
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const reducedMotion = () => typeof matchMedia !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function removedCount(hk: ApiHunk): number {
-  return hk.removed.reduce((n, r) => n + r.count, 0);
-}
-export function linesLabel(hk: ApiHunk): string {
-  if (hk.newEnd < hk.newStart) {
-    const n = removedCount(hk) || 1;
-    return `${n} line${n === 1 ? "" : "s"} removed after line ${hk.removed[0]?.afterNewLine ?? hk.newEnd}`;
-  }
-  return hk.newStart === hk.newEnd ? `line ${hk.newStart}` : `lines ${hk.newStart}–${hk.newEnd}`;
-}
+export const removedCount = (hk: ApiHunk): number => hk.removed.reduce((n, r) => n + r.count, 0);
+export const linesLabel = (hk: ApiHunk, file?: ApiFile): string => describeLines(hk, file);
 
 export class DiffModal {
   private wrap?: HTMLElement;
@@ -251,7 +244,7 @@ export class DiffModal {
     const chip = h("span", `chip chip-${file.status}`, STATUS_WORD[file.status] ?? "Modified");
     const path = h("div", "dm-path", file.path);
     path.title = file.path;
-    const pos = h("span", "dm-pos", `Change ${hk.index + 1} of ${file.hunks.length} · ${linesLabel(hk)}`);
+    const pos = h("span", "dm-pos", `Change ${hk.index + 1} of ${file.hunks.length} · ${linesLabel(hk, file)}`);
     pos.id = `${id}-p`;
     const stat = h("span", "dm-stat");
     stat.append(h("span", "add", `+${hk.addedLines.length}`), " ", h("span", "del", `−${removedCount(hk)}`));

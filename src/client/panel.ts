@@ -2,6 +2,7 @@
 import type { ApiFile, ApiHunk } from "../shared/api.js";
 import { ATTR_SRC } from "../shared/attrs.js";
 import { icon } from "./dom.js";
+import { describeLines } from "./hunk-lines.js";
 import { frontmatterSummary } from "./diff-view.js";
 import { renderingOf } from "./rendered.js";
 import { goToChange, goToSection, normPath, readCursor } from "./nav.js";
@@ -17,17 +18,12 @@ export interface SectionGroup {
   changes: Array<{ hunk: ApiHunk; k: number; label: string }>;
 }
 
-export function changeLabel(h: ApiHunk, k: number): string {
-  if (h.newEnd < h.newStart) {
-    const n = h.removed.reduce((s, r) => s + r.count, 0) || 1;
-    const after = h.removed[0]?.afterNewLine ?? h.newEnd;
-    return `Change ${k} · ${n} line${n === 1 ? "" : "s"} removed after line ${after}`;
-  }
-  return `Change ${k} · ${h.newStart === h.newEnd ? `line ${h.newStart}` : `lines ${h.newStart}–${h.newEnd}`}`;
+export function changeLabel(h: ApiHunk, k: number, file?: Pick<ApiFile, "status" | "additions">): string {
+  return `Change ${k} · ${describeLines(h, file)}`;
 }
 
 /** Group hunks by their section heading, keeping first-appearance order. k is the 1-based change number within the file. */
-export function groupSections(hunks: ApiHunk[], keep: (h: ApiHunk) => boolean = () => true): SectionGroup[] {
+export function groupSections(hunks: ApiHunk[], keep: (h: ApiHunk) => boolean = () => true, file?: Pick<ApiFile, "status" | "additions">): SectionGroup[] {
   const groups = new Map<number | null, SectionGroup>();
   hunks.forEach((hunk, i) => {
     if (!keep(hunk)) return;
@@ -37,7 +33,7 @@ export function groupSections(hunks: ApiHunk[], keep: (h: ApiHunk) => boolean = 
       g = { headingLine: key, title: hunk.sectionTitle ?? (key == null ? "Top of page" : `Line ${key}`), changes: [] };
       groups.set(key, g);
     }
-    g.changes.push({ hunk, k: i + 1, label: changeLabel(hunk, i + 1) });
+    g.changes.push({ hunk, k: i + 1, label: changeLabel(hunk, i + 1, file) });
   });
   return [...groups.values()];
 }
@@ -493,7 +489,7 @@ export class Panel {
   private sections(f: ApiFile, bucket: "review" | "viewed"): HTMLElement {
     const ul = el("ul", "sections");
     const keep = (h: ApiHunk) => (bucket === "review" ? !h.viewed : h.viewed);
-    for (const g of groupSections(f.hunks, keep)) {
+    for (const g of groupSections(f.hunks, keep, f)) {
       const sec = el("li", "section");
       if (g.headingLine != null && f.url) {
         const b = el("button", "sec-link", g.title.replace(/[`*_]/g, ""));

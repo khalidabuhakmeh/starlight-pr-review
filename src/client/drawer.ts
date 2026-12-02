@@ -25,6 +25,7 @@ import { ThreadsPanel } from "./threads-panel.js";
 import { remoteHeadings } from "./nav.js";
 import { Panel } from "./panel.js";
 import { DiffModal } from "./diff-modal.js";
+import { describeLines } from "./hunk-lines.js";
 import { changeKey, KeepVisible, ScrollSpy, type SpyBlock } from "./spy.js";
 import { Composer } from "./composer.js";
 import { DraftList } from "./draft-list.js";
@@ -354,6 +355,7 @@ export class Drawer {
   private setWidth(w: number) {
     const w2 = Math.max(MIN_W, Math.min(w, Math.round(innerWidth * 0.9)));
     this.aside.style.setProperty("--prr-w", `${w2}px`);
+    this.placeHelp();
     this.applyDock();
     this.relayout();
     return w2;
@@ -437,6 +439,10 @@ export class Drawer {
     this.onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
         // innermost first: image viewer, submit dialog, composer, and only then the drawer
+        if (this.helpEl) {
+          e.preventDefault();
+          return this.closeHelp(true);
+        }
         if (this.viewer) return this.viewer.close();
         if (this.diffModal.isOpen && !this.composer.isOpen && !this.submitDlg.isOpen) return this.diffModal.close();
         if (this.submitDlg.isOpen) return this.submitDlg.close();
@@ -507,6 +513,7 @@ export class Drawer {
     this.bar.dispose();
     this.viewed.dispose();
     this.helpEl?.remove();
+    document.removeEventListener("pointerdown", this.onHelpOutside, true);
     this.gutter.stop();
     this.bubbles.stop();
     this.threadsPanel.dispose();
@@ -556,7 +563,7 @@ export class Drawer {
     const hk = f && hunkOf(f, cur.hunkIndex);
     if (i < 0 || !f || !hk) return;
     const name = f.title ?? f.path.split("/").pop();
-    const where = hk.newEnd < hk.newStart ? `lines removed after line ${hk.removed[0]?.afterNewLine ?? hk.newEnd}` : hk.newStart === hk.newEnd ? `line ${hk.newStart}` : `lines ${hk.newStart}–${hk.newEnd}`;
+    const where = describeLines(hk, f);
     this.liveEl.textContent = `Change ${i + 1} of ${list.length}, ${name}, ${where}${hk.viewed ? ", viewed" : ""}`;
   }
 
@@ -875,14 +882,19 @@ export class Drawer {
     this.composer.open(t, snap?.snapped ? { start: snap.start, end: snap.end } : undefined);
   }
 
+  /** The "?" button of the current header render (the header is rebuilt on every state change). */
+  private helpBtn?: HTMLButtonElement;
+  private static HELP_ID = "pr-review-help";
+
+  /** A popover inside the drawer, under the header and right-aligned to the "?" button: it can never sit under or outside the drawer. */
   private toggleHelp() {
-    if (this.helpEl) {
-      this.helpEl.remove();
-      this.helpEl = undefined;
-      return;
-    }
+    if (this.helpEl) return this.closeHelp(true);
+    if (this.collapsed) this.setCollapsed(false);
     const d = h("div", "help");
-    d.setAttribute("role", "note");
+    d.id = Drawer.HELP_ID;
+    d.setAttribute("role", "region");
+    d.setAttribute("aria-label", "Keyboard shortcuts");
+    d.tabIndex = -1;
     d.innerHTML =
       "<div><kbd>j</kbd> / <kbd>k</kbd> next / previous unviewed change</div><div><kbd>v</kbd> toggle viewed for the current change</div><div><kbd>Shift</kbd>+<kbd>V</kbd> toggle the whole file</div><div><kbd>c</kbd> comment on the current change</div><div><kbd>Shift</kbd>+click a block while commenting: extend the line range</div><div><kbd>?</kbd> this help · <kbd>Esc</kbd> closes the innermost panel, then collapses the drawer</div>";
     const incl = h("label", "opt");
@@ -895,8 +907,53 @@ export class Drawer {
     });
     incl.append(cb, "Include viewed changes when stepping with j / k");
     d.append(incl);
-    this.layer.append(d);
+    this.aside.append(d);
     this.helpEl = d;
+    this.syncHelpButton();
+    this.placeHelp();
+    d.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", this.onHelpOutside, true);
+  }
+
+  private closeHelp(returnFocus: boolean) {
+    const d = this.helpEl;
+    if (!d) return;
+    const hadFocus = d.contains(this.shadow.activeElement);
+    d.remove();
+    this.helpEl = undefined;
+    document.removeEventListener("pointerdown", this.onHelpOutside, true);
+    this.syncHelpButton();
+    if (returnFocus || hadFocus) this.helpBtn?.focus();
+  }
+
+  /** A click anywhere outside the popover and its button closes it. */
+  private onHelpOutside = (e: Event) => {
+    const path = e.composedPath();
+    if (this.helpEl && !path.includes(this.helpEl) && !(this.helpBtn && path.includes(this.helpBtn))) this.closeHelp(false);
+  };
+
+  private syncHelpButton() {
+    const b = this.helpBtn;
+    if (!b) return;
+    b.setAttribute("aria-expanded", String(!!this.helpEl));
+    b.setAttribute("aria-controls", Drawer.HELP_ID);
+    b.setAttribute("aria-haspopup", "true");
+  }
+
+  /** Below the "?" button, right-aligned to it, inside the drawer; taller than the drawer allows: it scrolls. */
+  private placeHelp() {
+    const d = this.helpEl;
+    const b = this.helpBtn;
+    if (!d || !b) return;
+    const a = this.aside.getBoundingClientRect();
+    const r = b.getBoundingClientRect();
+    const top = Math.max(0, Math.round(r.bottom - a.top) + 4);
+    d.style.top = `${top}px`;
+    // right-aligned to the button, but never so far right-inset that the popover pokes out of the drawer's left edge
+    d.style.right = "8px";
+    const room = a.width - d.offsetWidth - 8;
+    d.style.right = `${Math.max(8, Math.min(Math.round(a.right - r.right), room))}px`;
+    d.style.maxHeight = `${Math.max(120, Math.round(a.height - top - 8))}px`;
   }
 
   private updateCounter() {
@@ -949,11 +1006,15 @@ export class Drawer {
     help.type = "button";
     help.title = "Keyboard shortcuts and options (?)";
     help.setAttribute("aria-label", "Keyboard shortcuts");
+    help.setAttribute("aria-controls", Drawer.HELP_ID);
     help.addEventListener("click", () => this.toggleHelp());
+    this.helpBtn = help;
+    this.syncHelpButton();
     this.collapseBtn.title = "Collapse (Esc)";
     this.collapseBtn.setAttribute("aria-label", "Collapse PR review (Esc)");
     top.append(title, seg, help, this.dockBtn, this.collapseBtn);
     this.headerEl.replaceChildren(top);
+    if (this.helpEl) this.placeHelp(); // the header was rebuilt: keep the popover under its (new) button
     if (err) {
       const b = h("div", "banner err", err);
       b.setAttribute("role", "alert");

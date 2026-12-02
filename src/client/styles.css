@@ -143,7 +143,10 @@ li.change { display: flex; align-items: center; gap: 4px; }
 .changebar { position: fixed; z-index: 3; pointer-events: auto; display: flex; gap: 6px; align-items: center; padding: 4px 6px; border-radius: var(--prr-pill); background: var(--sl-color-bg-nav, #fff); color: var(--sl-color-text, #222); border: 1px solid var(--sl-color-hairline, #8884);  font: 12px/1.3 var(--prr-font); }
 .changebar button { padding: 2px 8px; }
 .changebar .msg { color: var(--sl-color-gray-2, #666); }
-.help { position: fixed; right: calc(var(--prr-w, 380px) + 16px); bottom: 16px; z-index: 4; pointer-events: auto; padding: 10px 14px; border-radius: var(--prr-radius); background: var(--sl-color-bg-nav, #fff); color: var(--sl-color-text, #222); border: 1px solid var(--sl-color-hairline, #8884);  font: 13px/1.6 var(--sl-font-system, system-ui, sans-serif); }
+/* the shortcuts popover lives inside the drawer (its stacking context), under the header; the diff modal stays above the whole drawer */
+.help { position: absolute; z-index: 5; pointer-events: auto; box-sizing: border-box; width: max-content; max-width: calc(100% - 16px); overflow: auto; overflow-wrap: anywhere; padding: 8px 16px; border-radius: var(--prr-radius); background: var(--prr-surface); color: var(--prr-text); font: 13px/1.6 var(--prr-font); }
+.help:focus { outline: none; }
+.help:focus-visible { outline: 2px solid var(--prr-accent); outline-offset: -2px; }
 .help kbd { font: 12px var(--prr-mono); padding: 0 5px; border: 1px solid var(--sl-color-gray-4, #8886); border-radius: 4px; background: var(--sl-color-gray-6, #8882); }
 .opt { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; }
 .bar { flex-wrap: wrap; }
