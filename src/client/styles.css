@@ -1,5 +1,8 @@
 :host {
   all: initial;
+  /* all: initial resets color-scheme; follow Starlight's light/dark so native controls (checkboxes, scrollbars) match the theme. */
+  color-scheme: inherit;
+  accent-color: var(--prr-accent);
   /* --prr-*: the drawer's token layer, built on Starlight's --sl-* so both themes follow the site.
      Fonts mirror Starlight's own stacks: --sl-font / --sl-font-mono are optional site overrides over its system stacks.
      --prr-site-* are the adapter theme's overrides (set inline on the host); invalid values fall back to these defaults. */

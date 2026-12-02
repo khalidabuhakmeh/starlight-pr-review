@@ -13,6 +13,11 @@ describe("drawer stylesheet", () => {
     // Starlight leaves --sl-font unset on a stock site; the chain must still resolve (else all: initial leaves the browser serif).
     expect(host).toContain("--prr-font: var(--prr-site-font, var(--sl-font, var(--sl-font-system,");
   });
+  it("the host follows the page's color scheme, so native controls match light and dark", () => {
+    const host = /:host\s*\{[^}]*\}/.exec(css)![0];
+    expect(host).toMatch(/color-scheme:\s*inherit/);
+    expect(host).toMatch(/accent-color:\s*var\(--prr-accent\)/);
+  });
   it("uses no one-sided accent borders", () => {
     expect(css).not.toMatch(/border-(left|right|top|bottom):\s*[2-9]px/);
   });
