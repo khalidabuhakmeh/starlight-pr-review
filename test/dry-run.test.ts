@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { writeBodyFile } from "../src/server/exec.js";
 import { isReadOnlyGh, isReadOnlyRest, syntheticGraphql } from "../src/server/github/dry-run.js";
 import { createTransport } from "../src/server/github/transport.js";
+import { ghFromFetch } from "./helpers/gh-fake.js";
 import { clearSecrets, registerSecret } from "../src/server/log.js";
 
 const TOKEN = "ghp_" + "Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2Rr1Qq0Pp9Oo";
@@ -15,7 +16,7 @@ describe("DRY_RUN transport", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   let runMock: ReturnType<typeof vi.fn>;
   const mk = (dryRun = true) =>
-    createTransport({ root, pr: 7, dryRun, fetch: fetchMock as any, run: runMock as any, auth: async () => `Bearer ${TOKEN}`, now: () => new Date("2026-12-02T10:00:00.000Z") });
+    createTransport({ root, pr: 7, dryRun, ghRun: ghFromFetch(fetchMock as any), run: runMock as any, now: () => new Date("2026-12-02T10:00:00.000Z") });
   const files = () => readdirSync(join(root, ".astro/pr-review/7/dry-run"));
 
   beforeEach(() => {
@@ -31,7 +32,7 @@ describe("DRY_RUN transport", () => {
     expect((await t.graphql("query{viewer{login}}")).body.data.viewer.login).toBe("me");
     await t.rest("GET", "/repos/o/r/pulls/1/files");
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0]![1].headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(fetchMock.mock.calls[0]![1].headers.authorization).toBeUndefined(); // the plugin never sends credentials; gh does
   });
 
   it("makes no network call for mutations, non-GET REST or gh writes, and records them", async () => {

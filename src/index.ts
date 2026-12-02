@@ -3,11 +3,10 @@
  * Client entrypoints are referenced by path only, never imported, so no client code reaches the build graph.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AstroIntegration } from "astro";
-import { searchForWorkspaceRoot } from "vite";
 import { VT_HEAD_SCRIPT } from "./client/vt.js";
 import { registerSourceTagging, registerSourceTaggingPost } from "./markdown/register.js";
 import type { PrReviewAdapter } from "./adapters/types.js";
@@ -23,6 +22,25 @@ import { unsafeRuntimeDir } from "./server/safe-root.js";
 function clientEntry(name: string): string {
   const here = fileURLToPath(new URL(`./client/${name}`, import.meta.url));
   return existsSync(here) ? here : fileURLToPath(new URL(`../src/client/${name}`, import.meta.url));
+}
+
+/**
+ * Nearest ancestor of `start` (inclusive) that marks a workspace root: a package.json with `workspaces`,
+ * `pnpm-workspace.yaml` or `lerna.json`. Falls back to `start`. (Replaces vite's searchForWorkspaceRoot, which is not a declared dependency.)
+ */
+export function findWorkspaceRoot(start: string): string {
+  let dir = resolve(start);
+  for (;;) {
+    if (existsSync(join(dir, "pnpm-workspace.yaml")) || existsSync(join(dir, "lerna.json"))) return dir;
+    try {
+      if (JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))?.workspaces) return dir;
+    } catch {
+      /* no or unreadable package.json */
+    }
+    const up = dirname(dir);
+    if (up === dir) return resolve(start);
+    dir = up;
+  }
 }
 
 export const TOOLBAR_APP_ID = "pr-review";
@@ -120,7 +138,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         // The plugin's client files live in this package, which may be outside the site's Vite workspace (npx cache, another checkout).
         const fsAllow = [
           ...(config.vite?.server?.fs?.allow ?? []),
-          ...(config.vite?.server?.fs?.allow?.length ? [] : [searchForWorkspaceRoot(fileURLToPath(config.root))]),
+          ...(config.vite?.server?.fs?.allow?.length ? [] : [findWorkspaceRoot(fileURLToPath(config.root))]),
           fileURLToPath(new URL("../", import.meta.url)),
         ];
         updateConfig({

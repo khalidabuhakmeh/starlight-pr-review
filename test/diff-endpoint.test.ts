@@ -9,6 +9,7 @@ import { registerApi, type ApiDeps } from "../src/server/api.js";
 import type { RouteCtx, RouteHandler } from "../src/server/channel.js";
 import { HttpError } from "../src/server/errors.js";
 import { GitHubClient, withMarker } from "../src/server/github/client.js";
+import { ghFromFetch } from "./helpers/gh-fake.js";
 import { createTransport } from "../src/server/github/transport.js";
 import { DriftGuard } from "../src/server/pr/drift.js";
 import { parseDiffHunks } from "../src/server/pr/diff.js";
@@ -341,7 +342,7 @@ describe("DRY_RUN records side: LEFT", () => {
         { status: 200 },
       );
     });
-    const transport = createTransport({ root, pr: 1, dryRun: true, fetch: fetchMock as any, auth: async () => "Bearer ghp_" + "x".repeat(36) });
+    const transport = createTransport({ root, pr: 1, dryRun: true, ghRun: ghFromFetch(fetchMock as any),  });
     const real = new GitHubClient({ transport, repo: { owner: "o", name: "r" }, pr: 1 });
     const fake = new Fake();
     const deps: ApiDeps = {

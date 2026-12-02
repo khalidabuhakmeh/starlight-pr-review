@@ -1,5 +1,7 @@
 import { run as realRun, type RunResult } from "../exec.js";
-import { authHeader } from "../token.js";
+import { runBuffer as realRunBuffer } from "../exec.js";
+import { createGhApi, type GhRunner, type RestOptions } from "./gh-api.js";
+import { DEFAULT_HOST } from "./host.js";
 import { DryRunRecorder, isGraphqlMutation, isReadOnlyGh, isReadOnlyRest, mutationName, stableKey, syntheticGraphql, syntheticRest } from "./dry-run.js";
 
 export interface HttpResult<T = unknown> {
@@ -20,7 +22,8 @@ export interface GraphqlBody<D = any> {
 export interface Transport {
   readonly dryRun: boolean;
   graphql<D = any>(query: string, variables?: Record<string, unknown>): Promise<HttpResult<GraphqlBody<D>>>;
-  rest<T = any>(method: string, path: string, body?: unknown): Promise<HttpResult<T>>;
+  /** `opts.binary` returns the body as a Buffer; `opts.accept` sets the Accept header (e.g. raw file content). */
+  rest<T = any>(method: string, path: string, body?: unknown, opts?: RestOptions): Promise<HttpResult<T>>;
   /** `bodyFile` is a path created by writeBodyFile(); in dry-run its content is recorded. */
   gh(args: string[], bodyFile?: string): Promise<RunResult>;
 }
@@ -30,12 +33,15 @@ export interface TransportOptions {
   /** PR number (or other key) used for the dry-run directory */
   pr: string | number;
   dryRun?: boolean;
-  fetch?: typeof fetch;
-  auth?: () => Promise<string>;
+  /** Runs `gh api`. Tests replace it; the default spawns the real `gh` without a shell. */
+  ghRun?: GhRunner;
+  /** Process runner for the `gh()` method. */
   run?: typeof realRun;
   now?: () => Date;
-  apiBase?: string;
+  /** GitHub host passed to every `gh api` call (see resolveHost). Default: GH_HOST or github.com. */
+  host?: string;
   timeoutMs?: number;
+  maxConcurrency?: number;
 }
 
 export function dryRunFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -45,36 +51,15 @@ export function dryRunFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
 
 export function createTransport(opts: TransportOptions): Transport {
   const dryRun = opts.dryRun ?? dryRunFromEnv();
-  const doFetch = opts.fetch ?? fetch;
-  const auth = opts.auth ?? authHeader;
   const runCmd = opts.run ?? realRun;
-  const base = opts.apiBase ?? "https://api.github.com";
   const recorder = new DryRunRecorder({ root: opts.root, pr: opts.pr, now: opts.now });
-
-  async function http(method: string, url: string, body?: unknown): Promise<HttpResult<any>> {
-    const res = await doFetch(url, {
-      method,
-      headers: {
-        authorization: await auth(),
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "pr-review-dev-plugin",
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
-    });
-    const text = await res.text();
-    let parsed: unknown = text;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      /* keep text (e.g. /markdown returns HTML) */
-    }
-    const headers: Record<string, string> = {};
-    res.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
-    return { status: res.status, headers, body: parsed };
-  }
+  const api = createGhApi({
+    host: opts.host ?? (process.env.GH_HOST?.trim() || DEFAULT_HOST),
+    run: opts.ghRun ?? realRunBuffer,
+    cwd: opts.root,
+    timeoutMs: opts.timeoutMs,
+    maxConcurrency: opts.maxConcurrency,
+  });
 
   return {
     dryRun,
@@ -85,17 +70,17 @@ export function createTransport(opts: TransportOptions): Transport {
         recorder.record(mutationName(query), { kind: "graphql", query, variables, response: synthetic });
         return { status: 200, headers: {}, body: synthetic };
       }
-      return http("POST", `${base}/graphql`, { query, variables });
+      return api.graphql(query, variables);
     },
 
-    async rest(method, path, body) {
+    async rest(method, path, body, ropts) {
       if (!path.startsWith("/")) throw new Error("REST path must start with /");
       if (dryRun && !isReadOnlyRest(method, path, body)) {
         const synthetic = syntheticRest(method, path, body);
         recorder.record(`rest-${method.toLowerCase()}`, { kind: "rest", method, path, body, response: synthetic });
         return { status: 200, headers: {}, body: synthetic as any };
       }
-      return http(method.toUpperCase(), `${base}${path}`, body);
+      return api.rest(method, path, body, ropts);
     },
 
     async gh(args, bodyFile) {

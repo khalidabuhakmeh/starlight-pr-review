@@ -5,12 +5,18 @@
 Review documentation pull requests on the **rendered** [Starlight](https://starlight.astro.build) site. Read a PR in
 `astro dev`, comment and suggest edits on the page, and sync everything into your own GitHub *pending* review.
 
+## Requirements
+
+The GitHub CLI (`gh`) must be installed and logged in (`gh auth login`). All GitHub access goes through it, and it behaves the same on macOS, Linux and Windows: if `gh` works, the plugin works. If `gh` is missing or logged out, the plugin logs one message and shows it in the panel instead of failing.
+
+GitHub Enterprise works through `gh`'s own host config (`gh auth login --hostname <host>`). The host is taken from your checkout's git remote; set `GH_HOST` to override it.
+
 ## Security model
 
 - **Dev-only.** It never runs in `astro build` output, and a build guard checks that.
 - **Loopback-only.** The review API listens on localhost.
 - **Writes go to your own pending review.** Comments and suggestions are sent through your `gh` login, to your own pending GitHub review. Nothing is submitted for you.
-- **The GitHub token never reaches the browser.** It stays in the dev-server process.
+- **The plugin never holds your token.** Every GitHub call goes through the [GitHub CLI](https://cli.github.com) (`gh api`), so credentials stay with `gh`. They never reach the browser, and the plugin's own process neither reads nor stores them.
 - **Trust gate.** The CLI asks for an explicit opt-in before running a PR's code, because that code would run on your machine.
 
 ## Customizing for your site
