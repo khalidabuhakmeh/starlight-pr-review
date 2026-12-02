@@ -9,7 +9,7 @@ const parse = (args: string[]) => L.parseArgs(args) as Record<string, unknown>;
 
 describe("parseArgs", () => {
   it("parses pr and flags", () => {
-    expect(parse(["12", "--dry-run", "--overlay-from=head"])).toMatchObject({ pr: "12", dryRun: true, overlayFrom: "head" });
+    expect(parse(["12", "--dry-run", "--print-only", "--port", "4406", "--ignore-lock"])).toMatchObject({ pr: "12", dryRun: true, printOnly: true, port: 4406, ignoreLock: true });
     expect(parse(["--clean", "7"])).toMatchObject({ pr: "7", clean: true });
     expect(parse(["--refresh", "7"])).toMatchObject({ refresh: true });
     expect(parse(["--help"]).help).toBe(true);
@@ -17,11 +17,12 @@ describe("parseArgs", () => {
   it.each(["abc", "", "1;rm", "-1", "1 2"])("rejects %j", (bad) => {
     expect(parse([bad]).error).toBeTruthy();
   });
-  it("rejects missing, extra, unknown, bad overlay", () => {
+  it("rejects missing, extra, unknown, bad port and removed overlay flag", () => {
     expect(parse([]).error).toBeTruthy();
     expect(parse(["1", "2"]).error).toBeTruthy();
     expect(parse(["1", "--nope"]).error).toBeTruthy();
-    expect(parse(["1", "--overlay-from=x"]).error).toBeTruthy();
+    expect(parse(["1", "--overlay-from=head"]).error).toMatch(/Unknown flag/);
+    expect(parse(["1", "--port", "99999"]).error).toBeTruthy();
   });
 });
 
@@ -68,6 +69,8 @@ describe("review config + install decision", () => {
     const s = L.reviewConfigSource();
     expect(s).toContain('from "./astro.config.mjs"');
     expect(s).toContain("...(config.integrations ?? []), prReview()");
+    expect(s).toContain('import prReview from "file:///integration/index.ts";');
+    expect(s).not.toContain("src/plugins");
   });
   it.each(L.SITE_CONFIG_NAMES)("config imports the site's actual file name: %s", (name) => {
     expect(L.reviewConfigSource(name)).toContain(`import base from "./${name}";`);
@@ -182,12 +185,19 @@ describe("site validation and detection", () => {
   });
 });
 
+describe("integrationUrl", () => {
+  it("points at this package, as a file URL", () => {
+    const u = L.integrationUrl(path.join(process.cwd(), "src", "cli"));
+    expect(u).toMatch(/^file:\/\//);
+    expect(u).toMatch(/\/(src\/index\.ts|dist\/index\.js)$/);
+  });
+});
+
 describe("paths derived from the site dir", () => {
   it("nested site", () => {
     const P = L.sitePaths("docs/site");
     expect(P).toMatchObject({
       siteDirRel: "docs/site",
-      pluginRel: "docs/site/src/plugins/pr-review",
       reviewConfigRel: "docs/site/astro.review.config.mjs",
       nodeModulesRel: "docs/site/node_modules",
       astroCacheRel: "docs/site/.astro",
@@ -195,15 +205,14 @@ describe("paths derived from the site dir", () => {
       lockRel: "docs/site/package-lock.json",
     });
     expect(P.guarded).toEqual([
-      "docs", "docs/site", "docs/site/src", "docs/site/src/plugins", "docs/site/src/plugins/pr-review",
-      "docs/site/astro.review.config.mjs", "docs/site/node_modules", "docs/site/.astro", "docs/site/.astro/pr-review-launcher.json",
+      "docs", "docs/site", "docs/site/astro.review.config.mjs", "docs/site/node_modules", "docs/site/.astro", "docs/site/.astro/pr-review-launcher.json",
     ]);
   });
   it("site at the repo root", () => {
     const P = L.sitePaths(".");
-    expect(P).toMatchObject({ siteDirRel: ".", pluginRel: "src/plugins/pr-review", reviewConfigRel: "astro.review.config.mjs", lockRel: "package-lock.json" });
+    expect(P).toMatchObject({ siteDirRel: ".", reviewConfigRel: "astro.review.config.mjs", lockRel: "package-lock.json" });
     expect(P.guarded).toEqual([
-      "src", "src/plugins", "src/plugins/pr-review", "astro.review.config.mjs", "node_modules", ".astro", ".astro/pr-review-launcher.json",
+      "astro.review.config.mjs", "node_modules", ".astro", ".astro/pr-review-launcher.json",
     ]);
     expect(L.guardedRels(".")).toEqual(P.guarded);
   });
