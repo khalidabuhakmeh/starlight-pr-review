@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import prReview, { resetRegistrations, starlightPrReview } from "../src/index.js";
+import prReview, { starlightPrReview } from "../src/index.js";
+import { resetRegistrations } from "../src/internal.js";
 
 /** Runs the setup hooks the way Astro does: one shared, growing integration list; addIntegration pushes onto it. */
 function runSite(build: (add: (i: any) => void) => any[], adapters: Record<string, unknown> = {}) {

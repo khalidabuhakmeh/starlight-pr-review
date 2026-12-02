@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findWorkspaceRoot } from "../src/index.js";
+import { findWorkspaceRoot } from "../src/internal.js";
 
 describe("findWorkspaceRoot", () => {
   const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "prr-ws-")));
