@@ -3,7 +3,11 @@
 // Run: npx -y -p playwright@1 node scripts/layout-equivalence.mjs   (uses system Chrome, no deps added)
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findNpxPlaywright } from "./lib/find-playwright.mjs";
+
+const WIN = process.platform === "win32"; // npm/npx are .cmd shims there; arguments below are fixed
 
 const PORT = process.env.PORT ?? "4399";
 if (PORT === "4321" || PORT === "4400") throw new Error(`refusing to touch port ${PORT}`);
@@ -22,14 +26,14 @@ try {
   ({ chromium } = require("playwright"));
 } catch {
   const { createRequire: cr } = await import("node:module");
-  const npmRoot = spawnSync("npm", ["root", "-g"], { encoding: "utf8" }).stdout.trim();
-  const found = spawnSync("bash", ["-c", `ls -d ~/.npm/_npx/*/node_modules/playwright 2>/dev/null | head -1`], { encoding: "utf8" }).stdout.trim();
-  chromium = cr(import.meta.url)(found || `${npmRoot}/playwright`).chromium;
+  const npmRoot = spawnSync("npm", ["root", "-g"], { encoding: "utf8", shell: WIN }).stdout.trim();
+  const found = findNpxPlaywright();
+  chromium = cr(import.meta.url)(found || path.join(npmRoot, "playwright")).chromium;
 }
 
 async function startServer(env) {
   // `astro dev` daemonizes and prints the daemon pid; we kill that pid ourselves (never `astro dev stop`).
-  const r = spawnSync("npx", ["astro", "dev", "--port", PORT], { cwd: ROOT, env: { ...process.env, ...env }, encoding: "utf8", timeout: 180000 });
+  const r = spawnSync("npx", ["astro", "dev", "--port", PORT], { cwd: ROOT, env: { ...process.env, ...env }, encoding: "utf8", timeout: 180000, shell: WIN });
   const m = /pid (\d+)/.exec((r.stdout ?? "") + (r.stderr ?? ""));
   if (!m) throw new Error("could not start dev server:\n" + r.stdout + r.stderr);
   return Number(m[1]);

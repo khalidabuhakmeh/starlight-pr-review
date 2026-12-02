@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { itLink, symlinkDir } from "./helpers/symlink.js";
 import { assertSafeInTree, assertWorktreeSafe, decideTrust, guardedRels, isTrusted, parseArgs, passthroughEnv, sensitiveChanges } from "../src/cli/lib.mjs";
 
 const same = { isCrossRepository: false, authorAssociation: "NONE", author: { login: "a" } };
@@ -80,17 +81,17 @@ describe.each([["nested site", "astro"], ["nested two deep", "docs/site"], ["sit
     fs.mkdirSync(path.join(wt, rel("node_modules")));
     expect(() => assertWorktreeSafe(cache, wt, guarded())).not.toThrow();
   });
-  it("every guarded path is refused when it is a symlink", () => {
+  itLink("every guarded path is refused when it is a symlink", () => {
     for (const g of guarded()) {
       if (g === ".") continue;
       const p = path.join(wt, g);
       fs.rmSync(wt, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.symlinkSync(outside, p);
+      symlinkDir(outside, p);
       expect(() => assertWorktreeSafe(cache, wt, guarded()), g).toThrow(/symlink/);
     }
   });
-  it.each([
+  itLink.each([
     ["src", "src"],
     ["src/plugins", "src/plugins"],
     ["the destination itself", "src/plugins/pr-review"],
@@ -102,20 +103,20 @@ describe.each([["nested site", "astro"], ["nested two deep", "docs/site"], ["sit
     const p = path.join(wt, rel(r));
     fs.rmSync(p, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.symlinkSync(outside, p);
+    symlinkDir(outside, p);
     expect(() => assertWorktreeSafe(cache, wt, guarded())).toThrow(/symlink/);
   });
-  it("refuses a symlink at each parent of a nested site", () => {
+  itLink("refuses a symlink at each parent of a nested site", () => {
     const parts = site.split("/");
     if (site === "." || parts.length < 2) return;
     const p = path.join(wt, parts[0]);
     fs.rmSync(p, { recursive: true, force: true });
-    fs.symlinkSync(outside, p);
+    symlinkDir(outside, p);
     expect(() => assertWorktreeSafe(cache, wt, guarded())).toThrow(/symlink/);
   });
-  it("refuses when the worktree itself is a symlink out of the cache", () => {
+  itLink("refuses when the worktree itself is a symlink out of the cache", () => {
     const evil = path.join(cache, "evil-pr-2");
-    fs.symlinkSync(outside, evil);
+    symlinkDir(outside, evil);
     expect(() => assertSafeInTree(cache, evil, path.join(evil, rel("src")))).toThrow(/outside the cache/);
   });
   it("refuses targets outside the worktree", () => {

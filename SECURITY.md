@@ -16,3 +16,7 @@ Use GitHub private vulnerability reporting on
 - Loopback-only: the review API listens on localhost.
 - Writes go to the reviewer's own pending GitHub review through their `gh` login; the token stays in the dev-server process.
 - The CLI has a trust gate before running a PR's code.
+
+## Windows
+
+The plugin and CLI run natively on Windows. File modes `0o600` and `0o700` (used for review state and temporary body files) have no effect there; those files rely on the default ACLs of the user profile or project directory. Symlink guards also recognise junctions.

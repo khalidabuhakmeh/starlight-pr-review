@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local sample: review a GitHub PR on its rendered site, using this repo's plugin source. Always a dry run.
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -14,7 +14,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const die = (m) => { console.error(`sample: ${m}`); process.exit(1); };
 const read = async (cmd, args, cwd) => (await execFileP(cmd, args, { cwd, maxBuffer: 1 << 28, shell: false })).stdout.trim();
 const run = (cmd, args, cwd, env = process.env) => new Promise((res, rej) => {
-  const c = spawn(cmd, args, { cwd, stdio: "inherit", env, shell: false });
+  // npm is a .cmd shim on Windows and needs a shell; the arguments passed here are fixed strings.
+  const c = spawn(cmd, args, { cwd, stdio: "inherit", env, shell: process.platform === "win32" && cmd === "npm" });
   c.on("error", rej);
   c.on("exit", (code) => (code === 0 ? res() : rej(new Error(`${cmd} ${args.join(" ")} exited ${code}`))));
 });
@@ -125,6 +126,11 @@ const posix = process.platform !== "win32";
 const child = spawn(process.execPath, [astroCli, "dev", "--config", CFG, "--port", String(port), "--host", "127.0.0.1", "--ignore-lock"], {
   cwd: clone, stdio: "inherit", shell: false, detached: posix, env,
 });
-const stop = (s) => { try { if (posix) process.kill(-child.pid, s); else child.kill(s); } catch { child.kill(s); } };
+const stop = (s) => {
+  try {
+    if (posix) process.kill(-child.pid, s);
+    else spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" }); // tree kill: child.kill leaves grandchildren
+  } catch { child.kill(s); }
+};
 for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => stop(s));
 child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));

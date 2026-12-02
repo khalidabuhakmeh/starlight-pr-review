@@ -69,10 +69,12 @@ function textOf(n: any): string {
 export function bodyLineOffset(abs: string, value: string): number | undefined {
   let disk: string;
   try {
-    disk = readFileSync(abs, "utf8");
+    // With core.autocrlf the checkout has CRLF while Astro's body text may be LF (or the reverse): compare normalized.
+    disk = readFileSync(abs, "utf8").replace(/\r\n?/g, "\n");
   } catch {
     return 0;
   }
+  value = value.replace(/\r\n?/g, "\n");
   if (disk === value) return 0;
   // MDX: Astro blanks the frontmatter with spaces, which keeps the line count (and so the numbering).
   const nl = (t: string) => t.split("\n").length;
