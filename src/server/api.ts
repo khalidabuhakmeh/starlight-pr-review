@@ -48,7 +48,7 @@ export interface ApiDeps {
   drift: DriftGuard;
   /** Watches for a branch switch; absent when the PR is pinned (PR_REVIEW_PR). */
   checkout?: SwitchWatcher;
-  client: Pick<GitHubClient, "getOrCreatePendingReview" | "addThread" | "updateComment" | "deleteComment" | "submit" | "findCommentByMarker" | "readPending" | "setFileViewed" | "listViewedStates" | "listThreads" | "addReply" | "setThreadResolved"> & { reviewId?: string };
+  client: Pick<GitHubClient, "getOrCreatePendingReview" | "addThread" | "updateComment" | "deleteComment" | "submit" | "findCommentByMarker" | "readPending" | "setFileViewed" | "setFilesViewed" | "listViewedStates" | "listThreads" | "addReply" | "setThreadResolved"> & { reviewId?: string };
   /** 64px avatar URLs (T1.19); "" / absent when unknown. */
   avatars?: { viewer?: string; author?: string };
   /** GitHub's per-file Viewed state, cached with the rest of the PR data and updated on every sync. null = unknown (read failed). */
@@ -1213,23 +1213,27 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       const st = d.store.read();
       const local = localPathsOf(st);
       const results: ViewedFileResult[] = [];
-      for (const p of affected) {
-        const f = d.files.find((x) => x.filename === p)!;
-        const m = fileModel(d, st, f, local);
+      // GitHub only has per-file Viewed: sync on transitions only (no redundant calls). All transitions of this request go out
+      // as ONE GraphQL request (aliased mutations); failures come back per file, local state is kept either way.
+      const models = new Map(affected.map((p) => [p, fileModel(d, st, d.files.find((x) => x.filename === p)!, local)] as const));
+      const flips = affected.flatMap((p) => {
+        const m = models.get(p)!;
         const gh = d.viewedStates?.get(p) ?? null;
-        let syncError: string | undefined;
-        // GitHub only has per-file Viewed: sync on transitions only (no redundant calls)
-        const needMark = m.viewed && gh !== "VIEWED";
-        const needUnmark = !m.viewed && gh === "VIEWED";
-        if (needMark || needUnmark) {
-          try {
-            await d.client.setFileViewed(p, needMark);
-            d.viewedStates?.set(p, needMark ? "VIEWED" : "UNVIEWED");
-          } catch (e) {
-            syncError = mapGitHubError(e).message; // local state is kept
-          }
+        return (m.viewed && gh !== "VIEWED") || (!m.viewed && gh === "VIEWED") ? [{ path: p, viewed: m.viewed }] : [];
+      });
+      let failed = new Map<string, string>();
+      if (flips.length) {
+        try {
+          failed = await d.client.setFilesViewed(flips);
+        } catch (e) {
+          const msg = mapGitHubError(e).message;
+          failed = new Map(flips.map((x) => [x.path, msg]));
         }
-        results.push({ path: p, viewed: m.viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}) });
+        for (const x of flips) if (!failed.has(x.path)) d.viewedStates?.set(x.path, x.viewed ? "VIEWED" : "UNVIEWED");
+      }
+      for (const p of affected) {
+        const syncError = failed.get(p);
+        results.push({ path: p, viewed: models.get(p)!.viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}) });
       }
       const all = d.files.map((f) => fileModel(d, st, f, local));
       const resp: ViewedResponse = { files: results, progress: progressOf(all), ...(d.dryRun ? { dryRun: true } : {}) };

@@ -1,3 +1,4 @@
+import { withBatch } from "./helpers/viewed-fake.js";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,7 +45,7 @@ class Fake {
 
 const mkDeps = (pr: number) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "prr-bind-")));
-  const client = { reviewId: undefined, setFileViewed: vi.fn(async () => undefined), listViewedStates: vi.fn(async () => new Map()) };
+  const client = withBatch({ reviewId: undefined, setFileViewed: vi.fn(async () => undefined), listViewedStates: vi.fn(async () => new Map()) });
   const store = new StateStore({ root, repo: "o/r", pr });
   const drift = new DriftGuard({ getLocalHead: async () => HEAD, getPrHead: async () => HEAD });
   const d = {

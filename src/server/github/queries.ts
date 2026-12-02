@@ -70,3 +70,13 @@ export const M_REPLY = `mutation($input:AddPullRequestReviewThreadReplyInput!){
   addPullRequestReviewThreadReply(input:$input){ comment{ id databaseId body state } } }`;
 export const M_RESOLVE = `mutation($threadId:ID!){ resolveReviewThread(input:{threadId:$threadId}){ thread{ id isResolved } } }`;
 export const M_UNRESOLVE = `mutation($threadId:ID!){ unresolveReviewThread(input:{threadId:$threadId}){ thread{ id isResolved } } }`;
+
+/**
+ * One request for several Viewed flips: `m0: markFileAsViewed(...) m1: unmarkFileAsViewed(...) ...`. The document is built only from
+ * the fixed field names and the alias index; every path travels as a GraphQL variable (`$p0`, `$p1`, ...), never inside the text.
+ */
+export function viewedBatch(items: { viewed: boolean }[]): string {
+  const vars = items.map((_, i) => `$p${i}:String!`).join(",");
+  const fields = items.map((it, i) => `m${i}: ${it.viewed ? "markFileAsViewed" : "unmarkFileAsViewed"}(input:{pullRequestId:$pr,path:$p${i}}){ pullRequest{ id } }`).join(" ");
+  return `mutation($pr:ID!,${vars}){ ${fields} }`;
+}

@@ -52,7 +52,7 @@ describe("scrolled by hand: the highlighted change is the cursor", () => {
     expect(currentHunks(d)).toEqual(["2"]);
     expect(readCursor()).toMatchObject({ path: P, hunkIndex: 2 }); // the spy's change became the cursor
     key("v");
-    await flush();
+    await sleep(250); // the coalescing window
     expect(viewedCall()!.fingerprints).toEqual([fingerprint(2)]);
   });
 
@@ -96,7 +96,7 @@ describe("scrolled by hand: the highlighted change is the cursor", () => {
     const d = await mount();
     await scrollTo(1);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "V", shiftKey: true, bubbles: true, composed: true }));
-    await flush();
+    await sleep(250); // the coalescing window
     expect((api.viewed.mock.calls.at(-1)?.[0] as { paths?: string[] }).paths).toEqual([P]);
     void d;
   });
@@ -112,7 +112,7 @@ describe("after j/k, before any scroll: the pinned target is used", () => {
     await sleep(400);
     expect(currentHunks(d)).toEqual(["0"]);
     key("v");
-    await flush();
+    await sleep(250); // the coalescing window
     expect(viewedCall()!.fingerprints).toEqual([fingerprint(0)]);
   });
 
@@ -124,7 +124,7 @@ describe("after j/k, before any scroll: the pinned target is used", () => {
     await sleep(400);
     expect(currentHunks(d)).toEqual(["2"]);
     key("v");
-    await flush();
+    await sleep(250); // the coalescing window
     expect(viewedCall()!.fingerprints).toEqual([fingerprint(2)]);
   });
 });

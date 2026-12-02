@@ -114,7 +114,7 @@ export class Drawer {
     if (s.drift.indexStale) return "The PR was updated on GitHub. Refresh the review to work on the new changes.";
     return null;
   }
-  readonly viewed = new ViewedStore(() => this.state, () => this.writeBlock());
+  readonly viewed = new ViewedStore(() => this.state, () => this.writeBlock(), 150);
   /** Wiring for inline previews of non-page files (T1.20). Viewing is always allowed; every write goes through gate(). */
   private blobDeps: BlobPreviewDeps = {
     api: defaultBlobApi(bootstrap),

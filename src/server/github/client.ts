@@ -186,6 +186,46 @@ export class GitHubClient {
     this.unwrap(res, viewed ? "markFileAsViewed" : "unmarkFileAsViewed", "pullRequest");
   }
 
+  /**
+   * Several Viewed flips in ONE GraphQL request (aliased mutations; one `gh` process instead of one per file). Returns an error
+   * message per failed path, so the caller rolls back / reports per file. Chunked at 50 paths per request. A path is sent once
+   * (last value wins). A request-level failure fails every path of its chunk; one failed alias fails only its own path.
+   */
+  async setFilesViewed(items: { path: string; viewed: boolean }[]): Promise<Map<string, string>> {
+    const failed = new Map<string, string>();
+    const last = new Map<string, boolean>();
+    for (const it of items) last.set(it.path, it.viewed); // last-write-wins per path
+    const uniq = [...last].map(([path, viewed]) => ({ path, viewed }));
+    if (!uniq.length) return failed;
+    if (!this.prNodeId) await this.loadPullRequest();
+    for (let at = 0; at < uniq.length; at += 50) {
+      const chunk = uniq.slice(at, at + 50);
+      const vars: Record<string, unknown> = { pr: this.prNodeId };
+      chunk.forEach((c, i) => (vars[`p${i}`] = c.path));
+      let res: HttpResult<GraphqlBody>;
+      try {
+        res = await this.call(Q.viewedBatch(chunk), vars);
+      } catch (e) {
+        for (const c of chunk) failed.set(c.path, (e as Error).message);
+        continue;
+      }
+      const errs = res.body?.errors ?? [];
+      const global = errs.filter((e) => typeof e.path?.[0] !== "string" || !/^m\d+$/.test(e.path[0] as string));
+      if (global.length || (res.status >= 400 && !errs.length)) {
+        const msg = global.length ? global.map((e) => e.message).join("; ") : `GitHub HTTP ${res.status}`;
+        for (const c of chunk) failed.set(c.path, msg);
+        continue;
+      }
+      chunk.forEach((c, i) => {
+        const mine = errs.filter((e) => e.path?.[0] === `m${i}`);
+        const payload = (res.body?.data as any)?.[`m${i}`];
+        if (mine.length) failed.set(c.path, mine.map((e) => e.message).join("; "));
+        else if (!payload?.pullRequest) failed.set(c.path, `GitHub returned null for ${c.viewed ? "markFileAsViewed" : "unmarkFileAsViewed"}`);
+      });
+    }
+    return failed;
+  }
+
   /** The viewer's own PENDING review on this PR, if any (read only). */
   async findPendingReview(): Promise<PendingReview | null> {
     if (!this.prNodeId || !this.viewerLogin) await this.loadPullRequest();

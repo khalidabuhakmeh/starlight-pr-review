@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withBatch } from "./helpers/viewed-fake.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiState, ViewedResponse } from "../src/shared/api.js";
 import type { PrFile } from "../src/shared/types.js";
@@ -56,7 +57,7 @@ describe("POST /viewed guards against a PR head newer than the hunk index", () =
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "prr-vhead-")));
     heads = { local: OLD, pr: OLD };
-    client = { setFileViewed: vi.fn(async () => undefined), listViewedStates: vi.fn(async () => new Map()) };
+    client = withBatch({ setFileViewed: vi.fn(async () => undefined), listViewedStates: vi.fn(async () => new Map()) });
     const files = mkFiles();
     deps = {
       repo: { owner: "o", name: "r" },

@@ -42,7 +42,10 @@ export class ViewedStore {
   constructor(
     private getState: () => ApiState | undefined,
     private blocked: () => string | null = () => null,
+    /** Quiet window before a request is sent: toggles made inside it share ONE request (one GitHub round trip). 0 = send at once. */
+    private windowMs = 0,
   ) {}
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   subscribe(fn: () => void) {
     if (this.disposed) return () => {};
@@ -51,6 +54,8 @@ export class ViewedStore {
   }
   dispose() {
     this.disposed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
     this.subs.clear();
     this.waiters.splice(0).forEach((r) => r(false));
   }
@@ -111,8 +116,18 @@ export class ViewedStore {
     this.emit();
     return new Promise<boolean>((res) => {
       this.waiters.push(res);
-      void this.pump();
+      this.schedule();
     });
+  }
+
+  /** Start the pump now, or after the coalescing window (only the first toggle arms it; the rest join the same batch). While a request is in flight the pump loop picks new intents up itself. */
+  private schedule() {
+    if (this.pumping || this.timer) return;
+    if (this.windowMs <= 0) return void this.pump();
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.pump();
+    }, this.windowMs);
   }
 
   /** Build the requests for `units` (all with value `viewed`): whole files as `paths`, partial files as `fingerprints`. */

@@ -100,6 +100,7 @@ describe("one-line file rows", () => {
   });
   it("the whole row expands (name area included), but the Viewed toggle does not", async () => {
     const d = await mount();
+    (d.viewed as unknown as { windowMs: number }).windowMs = 0; // this test is about the row, not the coalescing window
     const path = "src/content/docs/guides/a.md";
     const expanded = () => li(d, path).querySelector(".twisty")!.getAttribute("aria-expanded");
     const start = expanded();
