@@ -121,13 +121,14 @@ describe("untrusted text", () => {
     });
     const r = renderHunkDiff(h, { canComment: () => true, onLineComment: () => {} });
     host.append(r);
-    expect(r.querySelector("img, svg, b, #x")).toBeNull();
+    expect(r.querySelector("img, b, #x")).toBeNull();
+    expect([...r.querySelectorAll("svg")].every((s) => s.classList.contains("pdv-plus-icon") && s.parentElement!.classList.contains("pdv-plus"))).toBe(true); // only the gutter icon
     expect(r.querySelectorAll("script").length).toBe(0);
     expect([...r.querySelectorAll(".pdv-text")].map((n) => n.textContent)).toEqual(evil);
     expect((window as any).__pwned).toBeUndefined();
     // the only elements are the ones the component made
     const tags = new Set([...r.querySelectorAll("*")].map((e) => e.tagName.toLowerCase()));
-    expect([...tags].sort()).toEqual(["button", "div", "span", "style"]);
+    expect([...tags].sort()).toEqual(["button", "div", "path", "span", "style", "svg"]);
   });
   it("renderDiffNote only links https URLs and as plain anchors", () => {
     const ok = renderDiffNote("Too large", { href: "https://github.com/o/r/pull/1/files#diff-x", label: "Open on GitHub" });

@@ -5,7 +5,7 @@ import { MAX_COMMENT_CHARS } from "../shared/format-body.js";
 import type { Gate } from "./ctx.js";
 import { actorLabel } from "./avatar.js";
 import { askInline } from "./confirm.js";
-import { button, h } from "./dom.js";
+import { button, h, icon } from "./dom.js";
 import { renderBody, safeHref } from "./rich-text.js";
 import { shortPath } from "./ctx.js";
 import type { ThreadStore } from "./threads.js";
@@ -100,11 +100,12 @@ export class ThreadsPanel {
       return;
     }
     const n = store.unresolved();
-    const head = button(`${this.open ? "▾" : "▸"} Threads${store.status === "ready" ? ` (${n} unresolved)` : ""}`, () => {
+    const head = button(`Threads${store.status === "ready" ? ` (${n} unresolved)` : ""}`, () => {
       this.open = !this.open;
       sessionStorage.setItem(OPEN_KEY, this.open ? "1" : "0");
       this.render();
     }, "bucket-toggle threads-toggle");
+    head.prepend(icon("chevron"));
     head.setAttribute("aria-expanded", String(this.open));
     this.root.replaceChildren(head);
     if (!this.open) return;

@@ -4,7 +4,7 @@
  * Body: the full-width diff (unified or side by side, wrapped or scrolling sideways). Lines comment through the drawer's composer.
  */
 import type { ApiDiffHunk, ApiFile, ApiHunk, DiffResponse } from "../shared/api.js";
-import { button, h } from "./dom.js";
+import { button, h, iconButton } from "./dom.js";
 import { disposeHunkDiff, frontmatterSummary, renderDiffNote, renderHunkDiff, type DiffLoader } from "./diff-view.js";
 import { shortcutFor } from "./keys.js";
 import { hunkRendering } from "./rendered.js";
@@ -299,10 +299,8 @@ export class DiffModal {
     gh.href = file.diffUrl;
     gh.target = "_blank";
     gh.rel = "noopener noreferrer";
-    const close = button("", () => this.close(), "x dm-close");
-    close.textContent = "✕";
+    const close = iconButton("close", "Close diff", () => this.close(), "x dm-close");
     close.title = "Close (Esc)";
-    close.setAttribute("aria-label", "Close diff");
     actions.append(seg, show, onFile, gh, close);
     head.append(titles, actions, meta);
 

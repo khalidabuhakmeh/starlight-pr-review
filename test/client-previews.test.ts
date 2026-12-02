@@ -76,6 +76,8 @@ describe("non-page rows", () => {
     expect(cfg.querySelector(".pbp")).toBeNull();
     const toggle = cfg.querySelector<HTMLButtonElement>("button.diff-toggle")!;
     expect(toggle.textContent).toBe("Show diff");
+    expect(toggle.querySelector("svg.icon")).not.toBeNull(); // same icon as a change row's Diff button
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(cfg.querySelector(".pbd")).toBeNull(); // lazy
     toggle.click();
     expect(toggle.textContent).toBe("Hide diff");

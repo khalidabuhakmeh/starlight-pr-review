@@ -1,6 +1,6 @@
 /** Hover "+" gutter, drawn in the drawer's own layer. Reads site geometry; never writes to site DOM. */
 import { ATTR_CODE_LINES, ATTR_LINES, ATTR_SRC } from "../shared/attrs.js";
-import { button } from "./dom.js";
+import { iconButton } from "./dom.js";
 import { clientAdapter } from "./adapter.js";
 import { codeLineMap, parseRange } from "./nav.js";
 import type { Ctx } from "./ctx.js";
@@ -71,9 +71,8 @@ export class Gutter {
     private host: Element,
     private onPick: (t: GutterTarget) => void,
   ) {
-    this.btn = button("+", () => this.cur && this.onPick(this.cur), "gutter-btn");
+    this.btn = iconButton("plus", "Add review comment", () => this.cur && this.onPick(this.cur), "gutter-btn", 14);
     this.btn.hidden = true;
-    this.btn.setAttribute("aria-label", "Add review comment");
     ctx.layer.append(this.btn);
   }
 
