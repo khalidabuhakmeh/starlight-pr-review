@@ -52,7 +52,7 @@ export function runBuffer(cmd: "gh" | "git", args: string[], opts: RunOptions & 
     throw new Error("args must be an array of NUL-free strings");
   }
   return new Promise((res) => {
-    execFile(
+    const child = execFile(
       cmd,
       args,
       { shell: false, cwd: opts.cwd, env: opts.env ?? process.env, timeout: opts.timeoutMs ?? 60_000, maxBuffer: opts.maxBytes ?? 16 * 1024 * 1024, encoding: "buffer" },
@@ -62,6 +62,8 @@ export function runBuffer(cmd: "gh" | "git", args: string[], opts: RunOptions & 
         res({ code, stdout: Buffer.from(stdout ?? Buffer.alloc(0)), stderr: redactString(String(stderr ?? "") + extra) });
       },
     );
+    child.stdin?.on("error", () => undefined); // gh may exit before reading stdin
+    child.stdin?.end(opts.input ?? "");
   });
 }
 

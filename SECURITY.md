@@ -14,7 +14,8 @@ Use GitHub private vulnerability reporting on
 
 - Dev-only: nothing from this package may reach `astro build` output.
 - Loopback-only: the review API listens on localhost.
-- Writes go to the reviewer's own pending GitHub review through their `gh` login; the token stays in the dev-server process.
+- All GitHub access goes through the GitHub CLI (`gh api`), identically on macOS, Linux and Windows, and works with GitHub Enterprise through `gh`'s host config. The plugin never holds the reviewer's token: it is not read, stored or sent by this package.
+- Writes go to the reviewer's own pending GitHub review through their `gh` login. Request bodies go to `gh` over stdin, never on the command line.
 - The CLI has a trust gate before running a PR's code.
 - `--dry-run` (and the local sample) only guarantees that the plugin never writes to GitHub. The PR's own site code (Astro config, integrations, components) still runs locally with the reviewer's access; the trust gate is the control for that, not dry-run.
 - The CLI refuses to write its generated config or state file through a symlink committed in a PR.
