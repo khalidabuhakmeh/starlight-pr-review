@@ -154,32 +154,95 @@ describe("queued write vs /redetect (re-validated inside the mutex)", () => {
     expect(JSON.stringify(b.store.read())).not.toContain("b.md");
   });
 
-  it.each([
-    ["POST /drafts/delete", { draftId: "x" }],
-    ["POST /drafts/update", { draftId: "x", body: "y" }],
+});
+
+/**
+ * One race per write route. A holds the mutex; the write W is sent while the server is still on PR 1, so it passes the binding check and
+ * queues behind A; then the active PR changes; A is released. W must stop at the re-check inside the mutex: 409 reload-required, and
+ * neither PR's store nor GitHub client is touched. `current` is the only code that can produce that 409 at that point (W is still pending,
+ * i.e. queued, when the switch happens), and the spies prove no later step of the route ran.
+ */
+describe("every write route re-checks inside the mutex", () => {
+  const seedDraft = { draftId: "d1", path: `${P}a.md`, startLine: 1, endLine: 1, kind: "line", body: "x", commitSha: HEAD, createdAt: "t", status: "local" } as any;
+  const routes: Array<[string, unknown]> = [
+    ["POST /drafts", { path: `${P}a.md`, subject: "file", body: "c" }],
+    ["POST /drafts/update", { draftId: "d1", body: "y" }],
+    ["POST /drafts/delete", { draftId: "d1" }],
+    ["POST /viewed", { paths: [`${P}b.md`], viewed: true }],
     ["POST /threads/reply", { threadId: "t", body: "y" }],
     ["POST /threads/resolve", { threadId: "t", resolved: true }],
+    ["POST /submit", { event: "COMMENT", body: "s" }],
     ["POST /submit/repair", {}],
-  ])("%s also stops at the mutex when the server switched meanwhile", async (spec, body) => {
+  ];
+
+  async function race(spec: string, body: unknown) {
     const a = mkDeps(1);
     const b = mkDeps(2);
-    const { f } = setup([a.d, b.d]);
+    await a.store.update((st) => void st.drafts.push({ ...seedDraft }));
+    const f = new Fake();
+    const loadDeps = vi.fn(async () => (loadDeps.mock.calls.length === 1 ? a.d : b.d));
+    const reg = registerApi(f as any, { root: realpathSync(mkdtempSync(join(tmpdir(), "prr-bind-"))), contentPrefix: P, loadDeps });
     await f.call("GET /state");
+    // A: holds the mutex, then fails its own head check without writing anything
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const orig = a.drift.check.bind(a.drift);
-    a.drift.check = vi.fn(async () => { await gate; return orig(); }) as any;
+    a.drift.check = vi.fn(async () => {
+      await gate;
+      return { ok: true, localHead: HEAD, prHead: "f".repeat(40), checkedAt: null };
+    }) as any;
     const A = f.call("POST /viewed", { binding: "o/r#1", body: { paths: [`${P}a.md`], viewed: true } });
     await sleep(30);
-    const R = f.call("POST /redetect", { binding: "o/r#1" });
+    // from here on, nothing may read or write PR 1's store or client for W's sake
+    const storeUpdate = vi.spyOn(a.store, "update");
+    const storeRead = vi.spyOn(a.store, "read");
+    const checkBefore = (a.drift.check as any).mock.calls.length;
+    let settled = false;
+    if (spec === "POST /submit") {
+      // a submit in flight makes the real /redetect refuse (it queues first, and sees the flag), so the switch is simulated
+      // by dropping the deps, which is what /redetect does to them
+      const R = f.call("POST /redetect", { binding: "o/r#1" });
+      await sleep(150);
+      const W = f.call(spec, { binding: "o/r#1", body });
+      W.then(() => (settled = true));
+      await sleep(60);
+      expect(settled).toBe(false); // queued behind A: it passed the binding check
+      reg.reset();
+      await f.call("GET /state"); // PR 2 is now the active one
+      release();
+      await A;
+      const refused = await R;
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatch(/submit is in flight/);
+      return { a, b, res: await W, checkBefore, storeUpdate, storeRead, settledBefore: settled };
+    }
+    const switched = f.call("POST /redetect", { binding: "o/r#1" }); // queues behind A
     await sleep(150);
     const W = f.call(spec, { binding: "o/r#1", body });
-    await sleep(30);
+    W.then(() => (settled = true));
+    await sleep(60);
+    expect(settled).toBe(false); // queued: it passed the binding check while the server was still on PR 1
+    expect(loadDeps).toHaveBeenCalledTimes(1); // and the switch has not happened yet
     release();
-    const [, , r] = await Promise.all([A, R, W]);
-    // drafts/update|delete 404/422 on an unknown draft happen before the mutex; the mutex re-check must win for the rest
-    expect([409, 422, 404]).toContain(r.status);
-    if (r.status === 409) expect(r.body.details?.code).toBe("reload-required");
+    await A;
+    const sw = (await switched) as { status: number; body: ApiState };
+    expect(sw.body.binding).toBe("o/r#2");
+    return { a, b, res: await W, checkBefore, storeUpdate, storeRead, settledBefore: settled };
+  }
+
+  it.each(routes)("%s: 409 reload-required, nothing written to either PR", async (spec, body) => {
+    const { a, b, res, storeUpdate, storeRead } = await race(spec, body);
+    expect(res.status).toBe(409); // not 404 / 422: those would mean the route did its own lookups first
+    expect(res.body.details).toEqual({ code: "reload-required", pr: 2 });
+    // the re-check came before every other step of the route
+    expect(storeRead).not.toHaveBeenCalled();
+    expect(storeUpdate).not.toHaveBeenCalled();
+    for (const [name, c] of [["PR1", a.client], ["PR2", b.client]] as const) {
+      for (const [m, fn] of Object.entries(c)) if (typeof fn === "function") expect((fn as ReturnType<typeof vi.fn>).mock.calls, `${name} client.${m}`).toEqual([]);
+    }
+    expect(b.store.read().drafts).toEqual([]);
+    expect(a.store.read().drafts.map((d) => d.draftId)).toEqual(["d1"]); // PR 1's drafts are as seeded (nothing added, changed or deleted)
+    expect(a.store.read().drafts[0]).toMatchObject({ body: "x", status: "local" });
+    expect(JSON.stringify(a.store.read().viewed) + JSON.stringify(b.store.read().viewed)).not.toContain("b.md");
   });
 });
 
