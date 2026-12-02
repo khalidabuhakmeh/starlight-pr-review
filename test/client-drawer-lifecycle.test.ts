@@ -89,6 +89,14 @@ const mountLike = () => {
   return d;
 };
 
+describe("Drawer host styles", () => {
+  it("keeps the page's light/dark color scheme despite the inline all: initial", () => {
+    const d = new Drawer();
+    expect(d.host.style.getPropertyValue("color-scheme")).toBe("inherit");
+    d.destroy();
+  });
+});
+
 describe("Drawer lifecycle", () => {
   it("destroy() before /state resolves: no listeners, no host, nothing appended later", async () => {
     const st = deferred<ApiState>();

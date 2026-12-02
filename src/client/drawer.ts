@@ -221,6 +221,9 @@ export class Drawer {
   constructor() {
     // An adopted placeholder already has "all: initial" plus the head script's inline view-transition-name; the `all` shorthand would reset it.
     if (!this.host.hasAttribute("style")) this.host.style.setProperty("all", "initial");
+    // The inline `all: initial` (so page styles can't leak in) also resets color-scheme, and inline beats :host rules:
+    // re-inherit the page's light/dark here so native controls (checkboxes, scrollbars) match the theme.
+    this.host.style.setProperty("color-scheme", "inherit");
     for (const [k, v] of Object.entries(clientThemeVars())) this.host.style.setProperty(k, v);
     const style = document.createElement("style");
     style.textContent = css;
