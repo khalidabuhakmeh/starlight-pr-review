@@ -4,7 +4,7 @@ import { api, bootstrap, isMock, type ApiError } from "./api.js";
 import { button, icon } from "./dom.js";
 import { defaultBlobApi, openImageDiff, type BlobPreviewDeps, type ImageDiffHandle } from "./blob-preview.js";
 import type { ApiFile, ApiHunk, ApiState } from "../shared/api.js";
-import { Anchor, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, findTarget, type Target } from "./nav.js";
+import { Anchor, GOTO_KEY, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, findTarget, type Target } from "./nav.js";
 import { ChangeBar } from "./changebar.js";
 import { installShortcuts, type Shortcut } from "./keys.js";
 import { targetFromElement, type GutterTarget } from "./gutter.js";
@@ -124,6 +124,11 @@ export class Drawer {
   private panel = new Panel({
     onChange: (t, ref) => this.onChangeNav(t, ref?.hunk, ref?.file),
     openDiff: (path, idx, opener) => this.diffModal.open(path, idx, opener),
+    prefetchDiff: (path) => this.prefetchDiff(path),
+    onNavStart: (path, idx) => {
+      this.setBusy("nav", true);
+      this.panel.setPendingChange(path, idx);
+    },
     alive: () => this.alive,
     viewed: this.viewed,
     writable: () => this.writeBlock() === null,
@@ -152,6 +157,23 @@ export class Drawer {
     headerBottom: () => Math.min(200, Math.max(0, document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0)),
   });
   private keep?: KeepVisible;
+  /** Why the drawer is busy (a navigation is landing, the state is being refreshed); a thin indeterminate line shows while any is set. */
+  private busy = new Set<string>();
+  private busyLine = h("div", "busyline");
+  private setBusy(why: string, on: boolean) {
+    if (on) this.busy.add(why);
+    else this.busy.delete(why);
+    const b = this.busy.size > 0;
+    this.busyLine.toggleAttribute("data-busy", b);
+    this.aside.setAttribute("aria-busy", String(b));
+  }
+  /** Diffs asked for ahead of time (a navigation landing, a row under the pointer): deduplicated by the loader, and bounded here. */
+  private prefetched = new Set<string>();
+  private prefetchDiff(path: string) {
+    if (this.prefetched.has(path) || this.prefetched.size >= 8 || !this.alive) return;
+    this.prefetched.add(path);
+    this.diffLoader.load(path).catch(() => this.prefetched.delete(path));
+  }
   private syncEl = h("span", "badge sync", "Syncing…");
   private bar = new ChangeBar(this.layer, () => this.visibleRight());
   private includeViewed = sessionStorage.getItem("pr-review:incl-viewed") === "1";
@@ -309,7 +331,8 @@ export class Drawer {
     this.stopVariantWatch = clientAdapter().observeVariantChanges(this.onVersion);
     this.liveEl.setAttribute("aria-live", "polite");
     this.liveEl.setAttribute("aria-atomic", "true");
-    this.aside.append(resize, rail, full, this.liveEl);
+    this.busyLine.setAttribute("aria-hidden", "true");
+    this.aside.append(this.busyLine, resize, rail, full, this.liveEl);
     this.shadow.append(style, this.layer, this.aside);
     this.bodyEl.append(this.panel.root, this.threadsPanel.root);
     this.threads.subscribe(() => this.bubbles.rebuild());
@@ -321,6 +344,8 @@ export class Drawer {
     this.setDocked(this.docked, false);
     this.wire(resize);
     this.renderHeader();
+    if (sessionStorage.getItem(GOTO_KEY)) this.setBusy("nav", true); // a change navigation is landing on this page
+    this.setBusy("state", !isMock());
   }
 
   private listScroll = 0;
@@ -1103,6 +1128,7 @@ export class Drawer {
     if (moved) {
       if (this.composer.isOpen) this.composer.headMoved(); // keep the reviewer's text; Save waits for the new index
       this.diffLoader.invalidate();
+      this.prefetched.clear();
       clearSourceOnly(); // what the old head's pages showed says nothing about the new one
     }
     this.lastIdentity = head;
@@ -1111,6 +1137,14 @@ export class Drawer {
 
   /** Consume a pending cross-page change navigation: wait for the view transition, then fine-tune and highlight. */
   private async runGoto() {
+    try {
+      await this.runGotoCore();
+    } finally {
+      this.setBusy("nav", false);
+      this.panel.setPendingChange(null);
+    }
+  }
+  private async runGotoCore() {
     const s = this.state;
     const g = takeGoto();
     if (!s || !g) return;
@@ -1119,6 +1153,13 @@ export class Drawer {
     const target = hk ?? (g.lo ? { newStart: g.lo, newEnd: g.hi ?? g.lo, removed: [] } : undefined);
     if (!target) return;
     const path = g.path;
+    if (hk) this.panel.setPendingChange(path, hk.index);
+    // A change the page cannot show is a diff: ask for it now, and open the modal at once. It lives in the drawer's own (still) layer, so
+    // the page transition does not matter to it. Nothing here waits for the fresh /state: the cached one is enough to act on.
+    if (hk && s.files.find((x) => x.path === path) && (hk.region === "frontmatter" || !renderedOnPage(document, path, hk))) {
+      this.prefetchDiff(path);
+      return this.openDiff(path, hk.index);
+    }
     // Wait for the reveal (or its absence): until then the head script owns the scroll position.
     await ((window as any).__PR_VT__ ?? Promise.resolve());
     if (!this.alive) return;
@@ -1169,9 +1210,13 @@ export class Drawer {
       void this.runGoto();
     }
     try {
+      // status and state are asked for together (the state is only used once the status says the API is on)
+      const stateP = api.state();
+      stateP.catch(() => {});
       const st = await api.status();
       if (!this.alive) return;
       if (!st.enabled) {
+        this.setBusy("state", false);
         clearCache();
         this.state = undefined;
         this.fresh = false;
@@ -1185,7 +1230,7 @@ export class Drawer {
         return;
       }
       // 2. revalidate in the background
-      const fresh = await api.state();
+      const fresh = await stateP;
       if (!this.alive) return;
       const was = entry?.identity;
       const now = identityOf(fresh);
@@ -1215,12 +1260,14 @@ export class Drawer {
       void this.composer.headArrived();
       this.bubbles.start();
       void this.threads.load();
+      this.setBusy("state", false);
       if (!shown) {
         this.gutter.start();
         void this.runGoto();
       }
     } catch (e) {
       if (!this.alive) return;
+      this.setBusy("state", false);
       const er = e as ApiError;
       this.renderHeader(`Review API error${er.status ? ` (${er.status})` : ""}: ${er.error ?? String(e)}`);
     }

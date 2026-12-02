@@ -49,10 +49,10 @@ const STILL = ["pr-header", "pr-sidebar-l", "pr-sidebar-r", "pr-drawer"];
 /** The stylesheet: opt-in rule, still chrome, sliding main content, reduced-motion off-switch. */
 export const VT_CSS = [
   "@view-transition{navigation:auto}",
-  "::view-transition-group(root){animation-duration:.12s}",
+  "::view-transition-group(root){animation-duration:.08s}",
   ...STILL.map((n) => `::view-transition-old(${n}){display:none}::view-transition-new(${n}){animation:none}::view-transition-group(${n}){animation:none}`),
-  "::view-transition-old(pr-main){animation:pr-vt-out .14s ease-in both}",
-  "::view-transition-new(pr-main){animation:pr-vt-in .2s ease-out both}",
+  "::view-transition-old(pr-main){animation:pr-vt-out .08s ease-in both}",
+  "::view-transition-new(pr-main){animation:pr-vt-in .12s ease-out both}",
   "@keyframes pr-vt-out{to{opacity:0;transform:translateX(var(--pr-vt-out,0))}}",
   "@keyframes pr-vt-in{from{opacity:0;transform:translateX(var(--pr-vt-in,0))}}",
   "html:active-view-transition-type(forward){--pr-vt-out:-24px;--pr-vt-in:24px}",

@@ -117,6 +117,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 export interface PanelDeps {
   /** Open the change's source diff in the large diff modal. `opener` gets the focus back when it closes. */
   openDiff?(path: string, hunkIndex: number, opener?: HTMLElement): void;
+  /** A row was pointed at or focused: warm its diff (deduplicated and bounded by the caller). */
+  prefetchDiff?(path: string): void;
+  /** The reader chose a change on another page: the navigation is starting. */
+  onNavStart?(path: string, hunkIndex: number): void;
   onChange(target: Target | null, ref?: { file: ApiFile; hunk: ApiHunk }): void;
   /** The PR head the displayed files belong to. */
   head?(): string | undefined;
@@ -241,7 +245,15 @@ export class Panel {
   currentRow(): HTMLElement | null {
     return this.root.querySelector<HTMLElement>('li.change[aria-current="true"]');
   }
+  /** A change a navigation is heading for: its row pulses (a static tint under reduced motion) until the page has landed. */
+  private pending: { path: string; hunkIndex: number } | null = null;
+  setPendingChange(path: string | null, hunkIndex = 0) {
+    this.pending = path === null ? null : { path, hunkIndex };
+    this.markCurrent();
+  }
   private markCurrent() {
+    const pd = this.pending;
+    for (const li of this.root.querySelectorAll<HTMLElement>("li.change[data-hunk]")) li.toggleAttribute("data-pending", !!pd && li.dataset.path === pd.path && li.dataset.hunk === String(pd.hunkIndex));
     const c = this.curChange;
     for (const li of this.root.querySelectorAll<HTMLElement>("li.change[data-hunk]")) {
       const on = !!c && li.dataset.path === c.path && li.dataset.hunk === String(c.hunkIndex);
@@ -506,9 +518,13 @@ export class Panel {
         const b = el("button", "change-link", c.label);
         b.type = "button";
         b.dataset.hunk = String(c.hunk.index);
-        b.addEventListener("click", () =>
-          goToChange(f, c.hunk.index, (t, hk) => this.deps.onChange(t, hk ? { file: f, hunk: hk } : undefined), { dir: directionBetween(this.files, readCursor(), location.pathname, { path: f.path, hunkIndex: c.hunk.index }) }),
-        );
+        const warm = () => this.deps.prefetchDiff?.(f.path);
+        b.addEventListener("pointerenter", warm);
+        b.addEventListener("focus", warm);
+        b.addEventListener("click", () => {
+          if (f.url && normPath(f.url) !== normPath(location.pathname)) this.deps.onNavStart?.(f.path, c.hunk.index);
+          goToChange(f, c.hunk.index, (t, hk) => this.deps.onChange(t, hk ? { file: f, hunk: hk } : undefined), { dir: directionBetween(this.files, readCursor(), location.pathname, { path: f.path, hunkIndex: c.hunk.index }) });
+        });
         b.title = c.label;
         // one compact line: checkbox, label (never wraps), +/-, tag, Diff
         const stat = el("span", "change-stat");

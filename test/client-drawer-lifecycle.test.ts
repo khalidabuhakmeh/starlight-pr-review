@@ -123,7 +123,7 @@ describe("Drawer lifecycle", () => {
     d.destroy();
     s.resolve({ enabled: true });
     await flush();
-    expect(state).not.toHaveBeenCalled();
+    expect(d.state).toBeUndefined(); // /state is asked for together with /status, but its answer is ignored after destroy
     expect(live.size).toBe(0);
   });
 
