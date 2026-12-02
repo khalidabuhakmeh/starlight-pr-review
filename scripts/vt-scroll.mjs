@@ -17,7 +17,7 @@
 //   - the target ends inside the centre band (|centre - viewport middle| <= 25% of the viewport height).
 // Exit code 1 and a per-run dump of the failing samples otherwise. Refuses to run against ports 4321 and 4400.
 import { createRequire } from "node:module";
-import { spawnSync } from "node:child_process";
+import { findNpxPlaywright } from "./lib/find-playwright.mjs";
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
 const BASE = arg("base", process.env.VT_BASE ?? "");
@@ -29,7 +29,7 @@ if (!BASE || !FILE_A || !URL_A || !FILE_B || !URL_B) { console.error("usage: tes
 const require = createRequire(import.meta.url);
 let chromium;
 try { ({ chromium } = require("playwright")); } catch {
-  const found = spawnSync("bash", ["-c", "ls -d ~/.npm/_npx/*/node_modules/playwright 2>/dev/null | head -1"], { encoding: "utf8" }).stdout.trim();
+  const found = findNpxPlaywright();
   if (!found) { console.error("playwright not found: run via `npx -y -p playwright@1 node scripts/vt-scroll.mjs --base ...`"); process.exit(2); }
   chromium = require(found).chromium;
 }

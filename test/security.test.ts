@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { itLink, symlinkDir } from "./helpers/symlink.js";
 import { createChannel } from "../src/server/channel.js";
 import { confinePath, run, writeBodyFile } from "../src/server/exec.js";
 import { configHostIsLoopback, Guard, isLoopbackAddress } from "../src/server/guard.js";
@@ -68,17 +69,17 @@ describe("exec", () => {
     expect(() => confinePath("/etc/passwd", { root })).toThrow(/escapes/);
     expect(() => confinePath("a/../../x", { root })).toThrow(/escapes/);
   });
-  it("confinePath rejects symlink escapes", () => {
+  itLink("confinePath rejects symlink escapes", () => {
     const outside = realpathSync(mkdtempSync(join(tmpdir(), "prr-out-")));
     mkdirSync(join(root, ".astro/pr-review"), { recursive: true });
-    symlinkSync(outside, join(root, ".astro/pr-review/link"));
+    symlinkDir(outside, join(root, ".astro/pr-review/link"));
     expect(() => confinePath("link/x.json", { root })).toThrow(/escapes/);
     expect(() => confinePath("link", { root })).toThrow(/escapes/);
   });
-  it("rejects when .astro/pr-review itself is a symlink out of the project", () => {
+  itLink("rejects when .astro/pr-review itself is a symlink out of the project", () => {
     const outside = realpathSync(mkdtempSync(join(tmpdir(), "prr-out-")));
     mkdirSync(join(root, ".astro"), { recursive: true });
-    symlinkSync(outside, join(root, ".astro/pr-review"));
+    symlinkDir(outside, join(root, ".astro/pr-review"));
     expect(() => confinePath("x", { root })).toThrow(/outside the project/);
   });
   it("writeBodyFile is 0600 under tmp and deleted on dispose", () => {

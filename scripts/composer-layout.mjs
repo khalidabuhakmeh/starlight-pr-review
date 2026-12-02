@@ -1,7 +1,7 @@
 // Real-browser check of the composer takeover: the Save/Cancel row must stay fully in the viewport, never overlap the
 // fields, and the last field must be reachable above it. Run against your own dev instance (never the user's):
 //   npm run test:composer-layout -- --base http://localhost:4402 --page /guides/getting-started/ [--file <path suffix>] [--out dir]
-import { spawnSync } from "node:child_process";
+import { findNpxPlaywright } from "./lib/find-playwright.mjs";
 import { createRequire } from "node:module";
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -16,7 +16,7 @@ if (port === "4400" || port === "4321") throw new Error(`refusing to touch port 
 const require = createRequire(import.meta.url);
 let chromium;
 try { ({ chromium } = require("playwright")); } catch {
-  const found = spawnSync("bash", ["-c", "ls -d ~/.npm/_npx/*/node_modules/playwright 2>/dev/null | head -1"], { encoding: "utf8" }).stdout.trim();
+  const found = findNpxPlaywright();
   chromium = createRequire(import.meta.url)(found).chromium;
 }
 

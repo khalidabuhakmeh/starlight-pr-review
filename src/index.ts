@@ -72,6 +72,11 @@ export function computeContentPrefix(srcDir: string, root: string, gitRoot?: str
   return rel ? `${rel}/` : "";
 }
 
+/** Vite wants forward slashes in absolute import specifiers (`C:/x/y.ts`); a no-op on POSIX. */
+export function viteFsPath(p: string): string {
+  return p.replace(/\\/g, "/");
+}
+
 /** Source of the virtual module that hands the site's client adapter and theme to the page. */
 export function clientAdapterModuleSource(clientPath: string | undefined, theme: unknown): string {
   return (
@@ -108,7 +113,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         contentPrefix = computeContentPrefix(fileURLToPath(config.srcDir), fileURLToPath(config.root));
         const clientPath = resolved.client
           ? resolved.client.startsWith(".") || isAbsolute(resolved.client)
-            ? resolve(fileURLToPath(config.root), resolved.client)
+            ? viteFsPath(resolve(fileURLToPath(config.root), resolved.client))
             : resolved.client
           : undefined;
         const resolvedId = "\0" + CLIENT_ADAPTER_ID;
@@ -133,7 +138,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         });
         // The secret is only safe in the page because the API is loopback-only (see server/channel.ts).
         injectScript("page", channel.scriptSource());
-        injectScript("page", `import ${JSON.stringify(clientEntry("main.ts"))};`);
+        injectScript("page", `import ${JSON.stringify(viteFsPath(clientEntry("main.ts")))};`);
         // Opt-in cross-document view transitions (T1.18): a tiny sync script that only acts while review mode is on.
         injectScript("head-inline", VT_HEAD_SCRIPT);
         if (!configHostIsLoopback(config.server?.host)) {

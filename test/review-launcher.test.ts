@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { itLink, symlinkDir } from "./helpers/symlink.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -118,7 +119,7 @@ describe("site validation and detection", () => {
   const mk = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "prr-site-")));
   const touch = (root: string, rel: string) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), "export default {};\n"); };
 
-  it("validateSite accepts '.', nested, and rejects missing, files and symlinks at any level", () => {
+  itLink("validateSite accepts '.', nested, and rejects missing, files and symlinks at any level", () => {
     const root = mk();
     const outside = mk();
     touch(root, "docs/site/astro.config.mjs");
@@ -129,12 +130,12 @@ describe("site validation and detection", () => {
     expect(() => L.validateSite(root, "afile")).toThrow(/not a directory/);
     expect(() => L.validateSite(root, "../x")).toThrow(/\.\./);
     expect(() => L.validateSite(root, outside)).toThrow(/relative/);
-    fs.symlinkSync(outside, path.join(root, "link"));
+    symlinkDir(outside, path.join(root, "link"));
     expect(() => L.validateSite(root, "link")).toThrow(/symlink/);
     fs.mkdirSync(path.join(outside, "inner"));
     expect(() => L.validateSite(root, "link/inner")).toThrow(/symlink/);
     fs.mkdirSync(path.join(root, "real"));
-    fs.symlinkSync(outside, path.join(root, "real/sub"));
+    symlinkDir(outside, path.join(root, "real/sub"));
     expect(() => L.validateSite(root, "real/sub")).toThrow(/symlink/);
   });
 
@@ -175,11 +176,11 @@ describe("site validation and detection", () => {
     touch(many, "b/astro.config.mjs");
     expect(() => L.detectSite(many, many)).toThrow(/--site/);
   });
-  it("ignores a symlinked subdirectory and a cwd outside the repo", () => {
+  itLink("ignores a symlinked subdirectory and a cwd outside the repo", () => {
     const root = mk();
     const outside = mk();
     touch(outside, "astro.config.mjs");
-    fs.symlinkSync(outside, path.join(root, "linked"));
+    symlinkDir(outside, path.join(root, "linked"));
     expect(() => L.detectSite(root, root)).toThrow(/--site/);
     expect(() => L.detectSite(root, outside)).toThrow(/--site/);
   });
