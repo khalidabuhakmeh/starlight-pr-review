@@ -23,6 +23,8 @@ export interface HunkDiffOptions {
   canComment(): boolean;
   /** Wrap long lines instead of scrolling horizontally. */
   wrap?: boolean;
+  /** Side by side: removed text on the left, added text on the right (lines always wrap). */
+  split?: boolean;
 }
 
 /** Build the API from the client's bootstrap() (client/api.ts): `defaultDiffApi(bootstrap)`. */
@@ -177,17 +179,13 @@ export function renderHunkDiff(hunk: ApiDiffHunk, opts: HunkDiffOptions): HTMLEl
     }
   };
 
-  for (const l of hunk.lines) {
-    const row = el("div", `pdv-row pdv-${l.type}`);
-    row.setAttribute("role", "listitem");
-    row.setAttribute("aria-label", lineLabel(l));
+  const gutter = (l: ApiDiffLine, both: boolean, only?: "old" | "new") => {
     const gut = el("span", "pdv-gut");
-    const o = el("span", "pdv-no", l.oldNo === undefined ? "" : String(l.oldNo));
-    const n = el("span", "pdv-no", l.newNo === undefined ? "" : String(l.newNo));
-    o.setAttribute("aria-hidden", "true");
-    n.setAttribute("aria-hidden", "true");
     const side: "LEFT" | "RIGHT" = l.type === "del" ? "LEFT" : "RIGHT";
     const no = side === "LEFT" ? l.oldNo : l.newNo;
+    if (both || only === "old") gut.append(Object.assign(el("span", "pdv-no", l.oldNo === undefined ? "" : String(l.oldNo)), { ariaHidden: "true" }));
+    if (both || only === "new") gut.append(Object.assign(el("span", "pdv-no", l.newNo === undefined ? "" : String(l.newNo)), { ariaHidden: "true" }));
+    for (const n of gut.children) n.setAttribute("aria-hidden", "true");
     const plus = el("button", "pdv-plus", "+");
     plus.type = "button";
     plus.dataset.side = side;
@@ -195,11 +193,56 @@ export function renderHunkDiff(hunk: ApiDiffHunk, opts: HunkDiffOptions): HTMLEl
     plus.dataset.hint = side === "LEFT" ? `Comment on removed line ${no}` : `Comment on line ${no}`;
     plus.setAttribute("aria-label", plus.dataset.hint);
     buttons.push(plus);
-    gut.append(o, n, plus);
+    gut.append(plus);
+    return gut;
+  };
+  const textOf = (l: ApiDiffLine, cls = "pdv-text") => el("span", cls, l.text);
+
+  if (opts.split) {
+    root.classList.add("pdv-split", "pdv-wrap");
+    const pairs: Array<{ l?: ApiDiffLine; r?: ApiDiffLine }> = [];
+    let dels: ApiDiffLine[] = [];
+    let adds: ApiDiffLine[] = [];
+    const flushRun = () => {
+      for (let i = 0; i < Math.max(dels.length, adds.length); i++) pairs.push({ l: dels[i], r: adds[i] });
+      dels = [];
+      adds = [];
+    };
+    for (const l of hunk.lines) {
+      if (l.type === "del") dels.push(l);
+      else if (l.type === "add") adds.push(l);
+      else {
+        flushRun();
+        pairs.push({ l, r: l });
+      }
+    }
+    flushRun();
+    for (const p of pairs) {
+      const row = el("div", "pdv-row pdv-srow");
+      row.setAttribute("role", "listitem");
+      for (const [l, which] of [[p.l, "old"], [p.r, "new"]] as const) {
+        const half = el("div", `pdv-half pdv-${l ? l.type : "blank"} pdv-${which}`);
+        if (l) {
+          half.setAttribute("aria-label", `${which === "old" ? "Old" : "New"} side. ${lineLabel(l)}`);
+          const gut = gutter(l, false, which);
+          if (which === "old" && l.type === "ctx") gut.querySelector("button")!.remove(); // a context line is commented on the new side
+          const mark = el("span", "pdv-mark", MARK[l.type]);
+          mark.setAttribute("aria-hidden", "true");
+          half.append(gut, mark, textOf(l));
+          if (l.noNewline) half.append(el("span", "pdv-nonl", "\\ No newline at end of file"));
+        }
+        row.append(half);
+      }
+      list.append(row);
+    }
+  } else
+  for (const l of hunk.lines) {
+    const row = el("div", `pdv-row pdv-${l.type}`);
+    row.setAttribute("role", "listitem");
+    row.setAttribute("aria-label", lineLabel(l));
     const mark = el("span", "pdv-mark", MARK[l.type]);
     mark.setAttribute("aria-hidden", "true");
-    const text = el("span", "pdv-text", l.text);
-    row.append(gut, mark, text);
+    row.append(gutter(l, true), mark, textOf(l));
     if (l.noNewline) row.append(el("span", "pdv-nonl", "\\ No newline at end of file"));
     list.append(row);
   }
@@ -210,7 +253,7 @@ export function renderHunkDiff(hunk: ApiDiffHunk, opts: HunkDiffOptions): HTMLEl
     if (!b || !list.contains(b)) return;
     ev.preventDefault();
     if (!opts.canComment() || !opts.onLineComment) return sync();
-    const rowText = b.closest(".pdv-row")?.querySelector(".pdv-text")?.textContent ?? "";
+    const rowText = b.closest(".pdv-half, .pdv-row")?.querySelector(".pdv-text")?.textContent ?? "";
     opts.onLineComment(b.dataset.side as "LEFT" | "RIGHT", Number(b.dataset.line), rowText);
   };
   list.addEventListener("click", onClick);
@@ -306,6 +349,13 @@ export const DIFF_VIEW_CSS = `
 .pdv-text { white-space: pre; padding-right: 16px; tab-size: 4; }
 .pdv-wrap .pdv-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pdv-nonl { margin-left: 8px; color: ${MUTED}; font-family: ${FONT}; font-size: 12px; font-style: italic; white-space: nowrap; user-select: none; }
+.pdv-srow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); background: ${SURFACE2}; }
+.pdv-half { --row-bg: ${SURFACE2}; display: flex; align-items: flex-start; min-width: 0; background: var(--row-bg); }
+.pdv-half.pdv-ctx { --row-bg: ${SURFACE2}; }
+.pdv-half.pdv-blank { background: color-mix(in srgb, ${TEXT} 5%, ${SURFACE2}); }
+.pdv-half.pdv-new { border-inline-start: 1px solid ${BORDER}; }
+.pdv-half .pdv-gut { width: 4.4em; }
+.pdv-half .pdv-text { min-width: 0; }
 .pdv-empty { padding: 8px 12px; color: ${MUTED}; font-family: ${FONT}; }
 .pdv-note { padding: 10px 12px; border-radius: 12px; background: ${SURFACE2}; border: 1px solid ${BORDER}; }
 .pdv-link { color: var(--sl-color-text-accent, ${ACCENT}); text-underline-offset: 3px; }

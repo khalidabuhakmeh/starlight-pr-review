@@ -276,9 +276,11 @@ describe("revealHiddenVariant", () => {
     await flush();
     const open = drawer.shadow.querySelector<HTMLButtonElement>(".change-diff-btn")!;
     open.click();
-    const show = drawer.shadow.querySelector<HTMLButtonElement>(".change-diff-head .show-on-page");
+    const show = drawer.shadow.querySelector<HTMLButtonElement>(".dm .show-on-page");
     expect(show).not.toBeNull();
+    expect(show!.disabled).toBe(false);
     show!.click();
+    expect(drawer.shadow.querySelector(".dm")).toBeNull(); // closes first
     expect(pa!.hidden).toBe(false);
     expect(drawer.shadow.querySelector(".layer .hl")).not.toBeNull();
   });

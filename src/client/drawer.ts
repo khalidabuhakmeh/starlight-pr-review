@@ -24,6 +24,7 @@ import { ThreadStore } from "./threads.js";
 import { ThreadsPanel } from "./threads-panel.js";
 import { remoteHeadings } from "./nav.js";
 import { Panel } from "./panel.js";
+import { DiffModal } from "./diff-modal.js";
 import { Composer } from "./composer.js";
 import { DraftList } from "./draft-list.js";
 import { DraftStore } from "./drafts.js";
@@ -119,18 +120,25 @@ export class Drawer {
   private identityKey = (s: ApiState) => `${sourceOnlyIdentity(s)}/${s.pr.baseRefName}`;
   private panel = new Panel({
     onChange: (t, ref) => this.onChangeNav(t, ref?.hunk, ref?.file),
-    showOnPage: (file, hunk) => this.showTarget(findTarget(document, file.path, hunk)),
+    openDiff: (path, idx, opener) => this.diffModal.open(path, idx, opener),
     alive: () => this.alive,
     viewed: this.viewed,
     writable: () => this.writeBlock() === null,
     blob: this.blobDeps,
     head: () => (this.state ? this.identityKey(this.state) : undefined),
-    diff: {
-      loader: this.diffLoader,
-      canComment: (p) => this.gate(p).ok,
-      onLineComment: (p, side, line, text) => this.commentOnLine(p, side, line, text),
-      commentOnFile: (p) => this.commentOnFile(p),
-    },
+  });
+  /** The source diff of one change, in a large modal over the page. */
+  private diffModal = new DiffModal({
+    root: this.shadow,
+    loader: this.diffLoader,
+    files: () => this.state?.files ?? [],
+    changes: () => allChanges(this.state?.files ?? []).map((c) => ({ path: this.state!.files[c.fileIndex]!.path, hunkIndex: c.hunkIndex })),
+    canComment: (p) => this.gate(p).ok,
+    onLineComment: (p, side, line, text) => this.commentOnLine(p, side, line, text),
+    commentOnFile: (p) => this.commentOnFile(p),
+    showOnPage: (file, hunk) => this.showChangeOnPage(file, hunk),
+    reserve: () => Math.round(this.aside.getBoundingClientRect().width) || parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380,
+    restoreFocus: (p, i) => this.panel.diffButton(p, i),
   });
   private syncEl = h("span", "badge sync", "Syncing…");
   private bar = new ChangeBar(this.layer, () => this.visibleRight());
@@ -303,6 +311,7 @@ export class Drawer {
     if (on) this.listScroll = this.bodyEl.scrollTop;
     this.fullEl.classList.toggle("composing", on);
     if (!on) requestAnimationFrame(() => (this.bodyEl.scrollTop = this.listScroll));
+    this.diffModal.setComposing(on);
   }
 
   /** Where the visible page ends: the left edge of whatever the drawer currently occupies (the 34px rail when collapsed, the whole drawer when expanded), minus a clearance. */
@@ -411,6 +420,7 @@ export class Drawer {
       if (e.key === "Escape" && !e.defaultPrevented) {
         // innermost first: image viewer, submit dialog, composer, and only then the drawer
         if (this.viewer) return this.viewer.close();
+        if (this.diffModal.isOpen && !this.composer.isOpen && !this.submitDlg.isOpen) return this.diffModal.close();
         if (this.submitDlg.isOpen) return this.submitDlg.close();
         if (this.composer.isOpen) return this.composer.requestClose();
       }
@@ -484,6 +494,7 @@ export class Drawer {
     this.threadsPanel.dispose();
     this.threads.dispose();
     this.highlighter.dispose();
+    this.diffModal.dispose();
     this.composer.destroy();
     this.submitDlg.destroy();
     this.list.dispose();
@@ -619,6 +630,7 @@ export class Drawer {
       this.drafts.replaceAll(fresh.drafts);
       if (moved) this.renderAll(); // new hunks: rebuild the panel (and its open diffs) from them
       this.stateChanged();
+      if (moved) this.diffModal.refresh();
       void this.composer.headArrived();
     } catch {
       void this.composer.headArrived();
@@ -715,11 +727,22 @@ export class Drawer {
     this.showTarget(t);
   }
 
-  /** Open one change's source diff in the panel (expanding its file) and announce it. */
+  /** Open one change's source diff in the modal (the drawer lists its file) and announce it. */
   openDiff(path: string, hunkIndex: number) {
     this.setCollapsed(false);
     this.panel.openDiff(path, hunkIndex);
-    this.liveEl.textContent = "Showing the source diff of this change in the drawer";
+    this.liveEl.textContent = "Showing the source diff of this change";
+  }
+
+  /** The modal's "Show on page" (it has already closed): same page highlights the block, switching a hidden variant first; another page navigates there. */
+  private showChangeOnPage(file: ApiFile, hunk: ApiHunk) {
+    if (file.url && normPath(file.url) !== normPath(location.pathname)) {
+      goToChange(file, hunk.index, (t, hk) => this.onChangeNav(t, hk, file), { dir: "forward" });
+      return;
+    }
+    const t = findTarget(document, file.path, hunk);
+    if (!t) return this.flash("Nothing on this page shows that change.", "info");
+    this.showTarget(t);
   }
 
   /** A "+" on a line of a source diff: RIGHT uses the normal flow (suggestions included), LEFT is a comment on a removed line. */
@@ -932,14 +955,13 @@ export class Drawer {
     this.bubbles.rebuild();
   }
 
-  /** The PR head moved: diffs loaded for the old head are stale. Forget them and rebuild any that are open. */
+  /** The PR head moved: diffs loaded for the old head are stale. Forget them (an open modal reloads once the new files are in). */
   private noteHead(state: ApiState): boolean {
     const head = this.identityKey(state);
     const moved = !!(this.lastIdentity && head !== this.lastIdentity);
     if (moved) {
       if (this.composer.isOpen) this.composer.headMoved(); // keep the reviewer's text; Save waits for the new index
       this.diffLoader.invalidate();
-      this.panel.disposeDiffs(); // dispose first; the open ones are rebuilt only once the new files are in place
       clearSourceOnly(); // what the old head's pages showed says nothing about the new one
     }
     this.lastIdentity = head;
