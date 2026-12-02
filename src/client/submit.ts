@@ -68,11 +68,9 @@ export class SubmitDialog {
     root.append(dlg);
     ctx.shadow.append(root);
     let event: ReviewEvent = "COMMENT";
-    let edited = false;
     const summary = h("textarea");
     summary.rows = 7;
     summary.setAttribute("aria-label", "Review summary");
-    summary.addEventListener("input", () => (edited = true));
     const draftsBox = h("div", "dlg-drafts");
     const errBox = h("div", "banner err");
     errBox.hidden = true;
@@ -110,9 +108,14 @@ export class SubmitDialog {
       evRow.append(l);
     }
 
+    const generated = () => {
+      const s = ctx.getState()!;
+      return buildSummary(ctx.drafts.list(), s.files, { contentPrefix: s.contentPrefix });
+    };
     const refresh = () => {
       const s = ctx.getState()!;
-      if (!edited) summary.value = buildSummary(ctx.drafts.list(), s.files, { contentPrefix: s.contentPrefix });
+      // not pre-filled: the generated summary is the placeholder, and is what gets posted while the box stays empty
+      summary.placeholder = `Optional. Leave empty to post this summary:\n\n${generated()}`;
       draftsBox.replaceChildren();
       const bad = ctx.drafts.unsynced();
       const total = ctx.drafts.list().length;
@@ -249,7 +252,7 @@ export class SubmitDialog {
       go.textContent = "Submitting…";
       refresh();
       try {
-        const r = await api.submit({ event, body: summary.value, ...(acknowledgeStale ? { acknowledgeStale: true } : {}) });
+        const r = await api.submit({ event, body: summary.value.trim() ? summary.value : generated(), ...(acknowledgeStale ? { acknowledgeStale: true } : {}) });
         if (this.root !== root) {
           // dialog was destroyed while the request ran: record the outcome only
           ctx.drafts.replaceAll([]);

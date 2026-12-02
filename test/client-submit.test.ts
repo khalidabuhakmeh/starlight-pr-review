@@ -33,11 +33,12 @@ beforeEach(() => {
 });
 
 describe("SubmitDialog", () => {
-  it("pre-drafts the summary and sends the chosen event + edited body once, even on a double click", async () => {
+  it("shows the generated summary as a placeholder (the box starts empty) and sends the chosen event + typed body once, even on a double click", async () => {
     let done!: (v: unknown) => void;
     submit.mockReturnValue(new Promise((r) => (done = r)));
     const { q, state } = setup([draft("1", "synced"), draft("2", "synced")]);
-    expect(q<HTMLTextAreaElement>(".modal textarea").value).toBe("2 comments on 1 page.\n\n- `a/one.md`: 2 comments");
+    expect(q<HTMLTextAreaElement>(".modal textarea").value).toBe("");
+    expect(q<HTMLTextAreaElement>(".modal textarea").placeholder).toContain("2 comments on 1 page.\n\n- `a/one.md`: 2 comments");
     q<HTMLInputElement>("label.radio:nth-of-type(3) input").dispatchEvent(new Event("change"));
     (q<HTMLInputElement>("label.radio:nth-of-type(3) input")).checked = true;
     q<HTMLTextAreaElement>(".modal textarea").value = "custom";
@@ -52,6 +53,14 @@ describe("SubmitDialog", () => {
     expect(submit).toHaveBeenCalledWith({ event: "REQUEST_CHANGES", body: "custom" });
     expect(q(".banner.ok").textContent).toContain("https://github.com/o/r/pull/1#pullrequestreview-9");
     expect(state.drafts).toEqual([]);
+  });
+
+  it("an empty summary posts the generated one", async () => {
+    submit.mockResolvedValue({ round: { event: "COMMENT", draftIds: ["1", "2"] } });
+    const { q } = setup([draft("1", "synced"), draft("2", "synced")]);
+    q<HTMLButtonElement>("button.primary").click();
+    await flush();
+    expect(submit).toHaveBeenCalledWith({ event: "COMMENT", body: "2 comments on 1 page.\n\n- `a/one.md`: 2 comments" });
   });
 
   it("blocks submit while a draft is not synced and lists it", () => {

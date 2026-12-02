@@ -123,6 +123,17 @@ export function tabPanelVariantLabel(el: Element): string | undefined {
   return name ? `In tab ${name}` : "In another tab";
 }
 
+/** Default variant reveal: click the tab of the hidden Starlight tab panel that contains `el` (its own handler swaps the panels, synced tabs included). */
+export function revealTabPanel(el: Element): void {
+  for (let p: Element | null = el; p; p = p.parentElement) {
+    if (!p.matches(TABPANEL) || !p.hasAttribute("hidden") || !p.parentElement?.closest("starlight-tabs")) continue;
+    const id = p.getAttribute("aria-labelledby");
+    const tab = id ? p.ownerDocument.getElementById(id) : null;
+    if (tab instanceof HTMLElement) tab.click();
+    return;
+  }
+}
+
 /** Default variant re-check: any change of a tab panel's `hidden` attribute (tab clicks and synced tabs alike). */
 export function observeTabPanelChanges(onChange: () => void): () => void {
   const root = document.documentElement;
@@ -142,6 +153,7 @@ export const defaultCodeLines = {
 export const defaultClientAdapter: ResolvedClientAdapter = {
   hiddenVariantLabel: tabPanelVariantLabel,
   observeVariantChanges: observeTabPanelChanges,
+  revealHiddenVariant: revealTabPanel,
   codeLineSelector: defaultCodeLines.codeLineSelector,
   codeLineOffset: defaultCodeLines.codeLineOffset,
 };

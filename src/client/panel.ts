@@ -3,7 +3,7 @@ import type { ApiFile, ApiHunk } from "../shared/api.js";
 import { ATTR_SRC } from "../shared/attrs.js";
 import { icon } from "./dom.js";
 import { disposeHunkDiff, frontmatterSummary, renderDiffNote, renderHunkDiff, type DiffLoader } from "./diff-view.js";
-import { renderingOf } from "./rendered.js";
+import { hunkRendering, renderingOf } from "./rendered.js";
 import { goToChange, goToSection, normPath, readCursor } from "./nav.js";
 import { directionBetween } from "./vt.js";
 import { bucketOf, computeProgress, progressLabel } from "./viewed-model.js";
@@ -56,7 +56,6 @@ export function pageSrcs(doc: ParentNode = document): Set<string> {
   return s;
 }
 
-const CHIP: Record<string, string> = { added: "A", modified: "M", renamed: "R", removed: "D", copied: "C", changed: "M", unchanged: "·" };
 const CHIP_WORD: Record<string, string> = { added: "Added", modified: "Modified", renamed: "Renamed", removed: "Deleted", copied: "Copied", changed: "Modified", unchanged: "Unchanged" };
 const UI_KEY = "pr-review:panel";
 
@@ -125,6 +124,8 @@ export interface PanelDiffDeps {
 }
 
 export interface PanelDeps {
+  /** Highlight the change on the page, switching to the variant (tab) that holds it first. */
+  showOnPage?(file: ApiFile, hunk: ApiHunk): void;
   onChange(target: Target | null, ref?: { file: ApiFile; hunk: ApiHunk }): void;
   diff?: PanelDiffDeps;
   /** The PR head the displayed files belong to. */
@@ -178,7 +179,7 @@ export class Panel {
     this.bar.setAttribute("aria-label", "Changes viewed");
     this.bar.append(this.barFill);
     this.filterInput.type = "search";
-    this.filterInput.placeholder = "Filter pages by title or path";
+    this.filterInput.placeholder = "Filter files by title or path";
     this.filterInput.setAttribute("aria-label", "Filter changed files by title or path");
     this.filterInput.addEventListener("input", () => {
       this.filter = this.filterInput.value;
@@ -282,6 +283,13 @@ export class Panel {
     const head = el("div", "change-diff-head");
     for (const t of this.changeTags(f, hk)) head.append(t);
     const actions = el("span", "change-diff-actions");
+    if (this.deps.showOnPage && f.isPage && hk.region !== "frontmatter" && hunkRendering(document, f.path, hk).state === "other-version") {
+      const show = el("button", "link-btn show-on-page", "Show on page");
+      show.type = "button";
+      show.title = "Switch to the variant that shows this change, then highlight it";
+      show.addEventListener("click", () => this.deps.showOnPage!(f, hk));
+      actions.append(show);
+    }
     const onFile = el("button", "link-btn", "Comment on the file");
     onFile.type = "button";
     onFile.addEventListener("click", () => d.commentOnFile(f.path));
@@ -366,7 +374,14 @@ export class Panel {
     const nTo = toReview.length;
     frag.append(el("h2", "panel-h", `To review (${nTo} file${nTo === 1 ? "" : "s"})`));
     frag.append(this.groupedList(toReview, "review"));
-    if (!nTo) frag.append(el("div", "meta empty", this.filter ? "No files match the filter." : files.length ? "Nothing left to review." : "No changed files."));
+    if (!nTo) {
+      const hidden = this.filter && !this.ui.viewedOpen ? viewed.length : 0;
+      if (hidden) {
+        const box = el("div", "meta empty empty-viewed");
+        box.append(`${hidden} match${hidden === 1 ? "" : "es"} in Viewed. `, this.expandViewedButton("Expand Viewed"));
+        frag.append(box);
+      } else frag.append(el("div", "meta empty", this.filter ? "No files match the filter." : files.length ? "Nothing left to review." : "No changed files."));
+    }
     const toggle = el("button", "bucket-toggle");
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", String(this.ui.viewedOpen));
@@ -387,6 +402,18 @@ export class Panel {
       this.first = false;
       this.root.querySelector(".current")?.scrollIntoView({ block: "center" });
     }
+  }
+
+  /** A link-style button that opens the Viewed bucket (the only place a filter can still have matches). */
+  private expandViewedButton(label: string): HTMLButtonElement {
+    const b = el("button", "link-btn expand-viewed", label);
+    b.type = "button";
+    b.addEventListener("click", () => {
+      this.ui.viewedOpen = true;
+      this.persist();
+      this.renderLists();
+    });
+    return b;
   }
 
   private groupedList(entries: Array<{ f: ApiFile; i: number }>, bucket: "review" | "viewed"): HTMLElement {
@@ -429,9 +456,7 @@ export class Panel {
       void this.deps.viewed?.set({ paths: [f.path], viewed: v }),
     );
     fileCheck.classList.add("file-check");
-    const chip = el("span", `chip chip-${f.status}`, CHIP[f.status] ?? "M");
-    chip.title = CHIP_WORD[f.status] ?? f.status;
-    chip.setAttribute("aria-label", chip.title);
+    const chip = el("span", `chip chip-${f.status}`, CHIP_WORD[f.status] ?? "Modified");
     const name = el("span", "fname");
     name.title = f.path;
     const a = el("a", "link", fileTitle(f));

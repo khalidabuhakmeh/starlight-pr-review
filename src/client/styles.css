@@ -1,7 +1,8 @@
 :host {
   all: initial;
   /* --prr-*: the drawer's token layer, built on Starlight's --sl-* so both themes follow the site. */
-  --prr-font: var(--sl-font, system-ui, sans-serif);
+  /* The adapter's theme arrives as --prr-theme-*; a theme token that cannot resolve (some Starlight versions define no --sl-font) falls through to the next default instead of voiding `font`. */
+  --prr-font: var(--prr-theme-font, var(--sl-font, var(--sl-font-system, system-ui, sans-serif)));
   --prr-mono: var(--sl-font-mono, ui-monospace, monospace);
   --prr-surface: var(--sl-color-bg-nav, var(--sl-color-bg, #fff));
   --prr-surface-2: var(--sl-color-gray-6, #eceef2);
@@ -9,13 +10,10 @@
   --prr-border-strong: var(--sl-color-gray-5, #8886);
   --prr-text: var(--sl-color-text, #353841);
   --prr-muted: var(--sl-color-gray-3, #545861);
-  --prr-accent: var(--sl-color-accent, #1a5bb7);
-  --prr-accent-tint: var(--sl-color-accent-low, #b7dcff);
-  --prr-primary-bg: var(--sl-color-accent, #1a5bb7);
+  --prr-accent: var(--prr-theme-accent, var(--sl-color-accent, #1a5bb7));
+  --prr-accent-tint: color-mix(in srgb, var(--prr-accent) 18%, transparent);
+  --prr-primary-bg: var(--prr-accent);
   --prr-primary-fg: var(--sl-color-black, #fff); /* inverts with the theme: white on blue (light), ink on light blue (dark) */
-  --prr-signal: var(--prr-accent);
-  --prr-signal-deep: var(--prr-accent);
-  --prr-signal-forest: var(--prr-accent);
   --prr-radius: 12px;
   --prr-radius-sm: 6px;
   --prr-pill: 999rem;
@@ -28,7 +26,7 @@ button, input, select, textarea { font: inherit; letter-spacing: inherit; }
 /* z-order: page overlay (.layer) < drawer < modals/viewer (2147483001). Everything in .layer is anchored to the page and must sit UNDER the drawer. */
 .layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147482998; }
 /* The highlight is a stroke in the accent colour, never a fill. */
-.hl { position: fixed; pointer-events: none; border: 3px solid var(--prr-signal); border-radius: 6px; outline: 1px solid var(--prr-signal-deep); outline-offset: -3px; transition: opacity .8s ease; }
+.hl { position: fixed; pointer-events: none; border: 3px solid var(--prr-accent); border-radius: 6px; outline: 1px solid var(--prr-accent); outline-offset: -3px; transition: opacity .8s ease; }
 .hl.fade { opacity: 0; }
 aside.drawer {
   position: fixed; z-index: 2147482999; top: 0; right: 0; bottom: 0; width: var(--prr-w, 380px); max-width: 95vw;
@@ -44,14 +42,14 @@ aside.drawer.collapsed { width: 34px; overflow: hidden; }
 .collapsed .full { display: none; }
 .rail span.vt { writing-mode: vertical-rl; font-weight: 600; letter-spacing: .04em; color: var(--sl-color-gray-2, #555); }
 .resize { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
-.resize:hover, .resize.drag { background: color-mix(in srgb, var(--sl-color-accent, #7c5cff) 40%, transparent); }
+.resize:hover, .resize.drag { background: color-mix(in srgb, var(--prr-accent) 40%, transparent); }
 .collapsed .resize { display: none; }
 button { font: inherit; color: inherit; cursor: pointer; background: transparent; border: 1px solid var(--prr-border-strong); border-radius: var(--prr-radius-sm); padding: 2px 8px; }
 button:hover:not(:disabled) { background: var(--sl-color-gray-6, #8882); }
 button:disabled { opacity: .45; cursor: default; }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--sl-color-accent, #7c5cff); outline-offset: 1px; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--prr-accent); outline-offset: 1px; }
 a { color: var(--sl-color-text-accent, #5a3fd6); }
-header.top { padding: 10px 12px 8px; border-bottom: 1px solid var(--sl-color-hairline, #8884); display: grid; gap: 6px; }
+header.top { grid-template-columns: minmax(0, 1fr); padding: 10px 12px 8px; border-bottom: 1px solid var(--sl-color-hairline, #8884); display: grid; gap: 6px; }
 .bar { display: flex; gap: 6px; align-items: center; }
 .bar .grow { flex: 1; }
 .title { font-weight: 600; font-size: 14px; }
@@ -68,12 +66,13 @@ ul { list-style: none; margin: 0; padding: 0; }
 li.file { padding: 3px 12px; content-visibility: auto; contain-intrinsic-size: auto 28px; }
 .file-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .twisty { border: 0; width: 18px; padding: 0; background: none; }
-.chip { flex: none; width: 18px; height: 18px; text-align: center; font-size: 11px; font-weight: 700; border-radius: 4px; line-height: 18px; background: var(--sl-color-gray-5, #aaa); color: var(--sl-color-white, #fff); }
-.chip-added { background: var(--sl-color-green, #2a2); } .chip-removed { background: var(--sl-color-red, #d33); } .chip-renamed { background: var(--sl-color-blue, #46f); } .chip-modified { background: var(--sl-color-orange, #e80); }
+.chip { flex: none; padding: 0 6px; text-align: center; font-size: 10px; font-weight: 600; letter-spacing: .02em; border-radius: var(--prr-pill); line-height: 16px; background: var(--prr-surface-2); color: var(--prr-text); border: 1px solid var(--prr-border-strong); white-space: nowrap; }
+/* The word says what changed; colour is not needed. The one accent marks the structural states (current page, progress, focus). */
+.chip-removed { text-decoration: line-through; text-decoration-thickness: 1px; }
 .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .counts { flex: none; font-variant-numeric: tabular-nums; font-size: 12px; }
 .add { color: var(--sl-color-green-high, #1a7f37); } .del { color: var(--sl-color-red-high, #cf222e); }
-.rename, .note { margin-left: 50px; font-size: 11px; color: var(--sl-color-gray-3, #777); overflow-wrap: anywhere; }
+.rename, .note { margin-left: 24px; font-size: 11px; color: var(--sl-color-gray-3, #777); overflow-wrap: anywhere; }
 .sections { margin: 2px 0 4px 24px; }
 .section { margin: 3px 0; }
 .sec-link, .change-link { border: 0; padding: 1px 4px; text-align: left; background: none; }
@@ -101,8 +100,8 @@ textarea.mono, pre { font-family: var(--prr-mono); font-size: 12px; }
 textarea.mono { white-space: pre; overflow: auto; }
 .composer { display: grid; gap: 6px; padding: 8px 0 10px; border-bottom: 1px solid var(--sl-color-hairline, #8884); margin-bottom: 8px; }
 .classify { font-size: 12px; padding: 4px 8px; border-radius: var(--prr-radius-sm); background: var(--sl-color-gray-6, #8882); }
-.classify.line { border: 1px solid var(--prr-signal-deep); }
-.classify.file { border: 1px solid var(--sl-color-orange, #e80); }
+.classify.line { border: 1px solid var(--prr-accent); }
+.classify.file { border: 1px dashed var(--prr-border-strong); }
 .composer details summary { font-size: 12px; cursor: pointer; color: var(--sl-color-gray-2, #666); }
 .meta.over { color: var(--sl-color-red-high, #c00); font-weight: 700; }
 pre.preview, pre.diff { margin: 0; padding: 6px; overflow: auto; max-height: 200px; white-space: pre-wrap; border: 1px solid var(--sl-color-hairline, #8884); border-radius: 5px; background: var(--sl-color-bg-sidebar, #8881); }
@@ -110,15 +109,14 @@ pre.diff { white-space: pre; }
 .dl { white-space: pre; }
 .dl-add { background: color-mix(in srgb, var(--sl-color-green, #2a2) 25%, transparent); }
 .dl-del { background: color-mix(in srgb, var(--sl-color-red, #d33) 25%, transparent); }
-.draft-count { flex: none; font-size: 11px; padding: 0 5px; border-radius: 9px; background: var(--sl-color-accent-low, #7c5cff30); }
+.draft-count { flex: none; font-size: 11px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, var(--prr-accent) 18%, transparent); }
 .panel-h + .drafts-ul, .drafts-ul { display: grid; gap: 6px; }
 .draft { border: 1px solid var(--prr-border); border-radius: var(--prr-radius); padding: 6px; display: grid; gap: 4px; }
 .draft.st-error { border-color: var(--sl-color-red, #d33); }
 .draft-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .draft-go { border: 0; padding: 0; text-decoration: underline; font-weight: 600; background: none; }
 .status.st-synced { color: var(--sl-color-green-high, #1a7f37); } .status.st-error { color: var(--sl-color-red-high, #cf222e); }
-.kind-line { background: var(--sl-color-green, #2a2); } .kind-file { background: var(--sl-color-orange, #e80); width: auto; padding: 0 5px; }
-.chip.kind-line { width: auto; padding: 0 5px; }
+.chip.kind-line { background: color-mix(in srgb, var(--prr-accent) 16%, var(--prr-surface)); border-color: var(--prr-accent); }
 .modal-wrap { position: fixed; inset: 0; z-index: 2147483001; background: #0006; display: grid; place-items: center; pointer-events: auto; font: 13px/1.4 var(--prr-font); color: var(--sl-color-text, #222); }
 .modal { width: min(560px, 92vw); max-height: 90vh; overflow: auto; display: grid; gap: 8px; padding: 14px; border-radius: var(--prr-radius); background: var(--sl-color-bg, #fff); border: 1px solid var(--sl-color-hairline, #8884);  }
 .modal h2 { margin: 0; font-size: 16px; }
@@ -138,10 +136,10 @@ input.num { width: 64px; font: inherit; color: inherit; background: var(--sl-col
 .progress { padding: 6px 12px 4px; }
 .progress-text { font-size: 12px; font-weight: 600; }
 .bar-track { height: 4px; border-radius: 2px; background: var(--sl-color-gray-5, #8884); margin-top: 4px; overflow: hidden; }
-.bar-fill { height: 100%; background: var(--prr-signal-deep); transition: width .2s ease; }
+.bar-fill { height: 100%; background: var(--prr-accent); transition: width .2s ease; }
 .bucket-toggle { display: block; width: calc(100% - 24px); margin: 8px 12px 4px; text-align: left; font-weight: 600; }
 .meta.empty { padding: 4px 12px; }
-input.vcheck { flex: none; margin: 0 2px; width: 14px; height: 14px; accent-color: var(--sl-color-accent, #7c5cff); cursor: pointer; }
+input.vcheck { flex: none; margin: 0 2px; width: 14px; height: 14px; accent-color: var(--prr-accent); cursor: pointer; }
 li.change { display: flex; align-items: center; gap: 4px; }
 .gh-viewed { flex: none; font-size: 10px; padding: 0 4px; border-radius: 8px; background: var(--sl-color-green-low, #cfc); color: var(--sl-color-green-high, #060); }
 .gh-viewed.dismissed { background: var(--sl-color-orange-low, #fdb); color: var(--sl-color-orange-high, #830); }
@@ -192,7 +190,7 @@ footer.foot { display: flex; align-items: center; gap: 8px; justify-content: spa
 .consequence { font-size: 12px; color: var(--sl-color-gray-2, #666); margin-top: -2px; }
 .events { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 label.choice { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--prr-border-strong); border-radius: var(--prr-radius); }
-label.choice:has(input:checked) { border-color: var(--sl-color-accent, #7c5cff); background: var(--sl-color-accent-low, #7c5cff18); }
+label.choice:has(input:checked) { border-color: var(--prr-accent); background: color-mix(in srgb, var(--prr-accent) 12%, transparent); }
 label.choice-approve:has(input:checked) { border-color: var(--sl-color-green, #2a2); background: var(--sl-color-green-low, #cfc); }
 label.choice-request_changes:has(input:checked) { border-color: var(--sl-color-orange, #e80); background: var(--sl-color-orange-low, #fdb); }
 .choice-text { display: grid; gap: 1px; }
@@ -200,7 +198,7 @@ label.choice-request_changes:has(input:checked) { border-color: var(--sl-color-o
 
 svg.icon { vertical-align: -1px; flex: none; }
 button.x { padding: 3px 6px; }
-.status.st-synced::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--prr-signal-deep); }
+.status.st-synced::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--prr-accent); }
 
 /* ---- discoverability ---- */
 button.help-btn { border-radius: var(--prr-pill); width: 22px; height: 22px; padding: 0; font-weight: 600; color: var(--prr-muted); }
@@ -235,7 +233,7 @@ article.thread.outdated { border-style: dashed; }
 .thread-line { color: var(--prr-muted); }
 .thread-comment { display: grid; gap: 3px; min-width: 0; }
 .thread-comment.mine { border-top: 1px dashed var(--prr-border-strong); padding-top: 4px; }
-.ok-badge { background: var(--prr-surface-2); color: var(--prr-signal-forest); border-color: var(--prr-signal-deep); }
+.ok-badge { background: var(--prr-surface-2); color: var(--prr-accent); border-color: var(--prr-accent); }
 .rt { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .rt-p { margin: 0; }
 .rt-pre { margin: 0; padding: 6px; overflow: auto; border: 1px solid var(--prr-border); border-radius: 8px; background: var(--prr-surface-2); font: 12px var(--prr-mono); white-space: pre; }
@@ -264,3 +262,30 @@ details.range, details.quote, details.preview-box { padding: 2px 0; }
 /* closing a composer with unsaved changes asks first, inline */
 .discard-confirm { align-items: center; gap: 6px; }
 .discard-confirm[hidden] { display: none; }
+
+/* ---- header: one line for byline, DRY RUN and progress ---- */
+.bar.meta-line { flex-wrap: nowrap; min-width: 0; gap: 8px; }
+.meta-line .who { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; gap: 0 8px; }
+.meta-line .who > span { min-width: 0; }
+.meta-line .badge { flex: none; white-space: nowrap; }
+/* the byline gives way first (its login truncates); the progress text, shared word for word with the panel, never does */
+.meta-line > .meta { margin-left: auto; flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+button.dock-btn { font-size: 12px; padding: 1px 8px; border-radius: var(--prr-pill); }
+
+/* ---- dock: the panel sits beside the page (the page reflows, see DOCK_CSS in drawer.ts) ---- */
+aside.drawer.docked { border-radius: 0; }
+aside.drawer.docked .resize { left: -4px; }
+
+/* ---- rail: draft count and mini progress at a glance ---- */
+.rail-drafts { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; min-width: 22px; padding: 2px 0; border-radius: var(--prr-pill); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--prr-accent) 18%, transparent); border: 1px solid var(--prr-accent); }
+.rail-prog { position: relative; width: 6px; height: 44px; flex: none; border-radius: 3px; background: var(--prr-border-strong); overflow: hidden; }
+.rail-prog-fill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--prr-accent); }
+
+/* ---- filter empty state and link-style buttons ---- */
+button.link-btn { border: 0; padding: 0 2px; background: none; color: var(--sl-color-text-accent, var(--prr-accent)); text-decoration: underline; text-underline-offset: 2px; }
+.empty-viewed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; }
+
+/* ---- inline confirmation (replaces window.confirm) ---- */
+.inline-confirm { padding: 6px 8px; border: 1px solid var(--prr-border-strong); border-radius: var(--prr-radius-sm); background: var(--prr-surface-2); }
+.inline-confirm strong { font-weight: 600; font-size: 12px; min-width: 12ch; }
+button.danger { background: var(--sl-color-red-low, #fcc); color: var(--sl-color-red-high, #500); border-color: var(--sl-color-red, #d33); }

@@ -706,7 +706,18 @@ export function renderTextDiff(patch: string): HTMLElement {
   }
   table.append(tbody);
   scroll.append(table);
-  wrap.append(scroll);
+  // long lines scroll sideways; an edge shade shows there is more to the right (or left) and a thin scrollbar stays visible
+  const frame = el("div", "pbd-frame");
+  frame.append(scroll);
+  const sync = () => {
+    const max = scroll.scrollWidth - scroll.clientWidth;
+    frame.dataset.moreRight = String(max > 1 && scroll.scrollLeft < max - 1);
+    frame.dataset.moreLeft = String(scroll.scrollLeft > 1);
+  };
+  scroll.addEventListener("scroll", sync, { passive: true });
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(sync).observe(scroll);
+  sync();
+  wrap.append(frame);
   return wrap;
 }
 
@@ -774,8 +785,13 @@ export const BLOB_PREVIEW_CSS = `
 .pbv-foot { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; }
 @media (prefers-reduced-motion: no-preference) { .pbv-layer-head { transition: opacity 80ms linear; } }
 
-.pbd-scroll { overflow: auto; max-height: 420px; border-radius: 12px; border: 1px solid var(--sl-color-hairline, #8884); background: var(--sl-color-gray-6, #f1f2f6); }
-.pbd-table { border-collapse: collapse; width: 100%; font-family: ${MONO}; font-size: 12px; line-height: 1.5; }
+.pbd-frame { position: relative; border-radius: 12px; overflow: hidden; border: 1px solid var(--sl-color-hairline, #8884); background: var(--sl-color-gray-6, #f1f2f6); }
+.pbd-frame::before, .pbd-frame::after { content: ""; position: absolute; top: 0; bottom: 14px; width: 28px; pointer-events: none; opacity: 0; transition: opacity 120ms linear; z-index: 2; }
+.pbd-frame::before { left: 0; background: linear-gradient(to right, color-mix(in srgb, var(--sl-color-text, #23262f) 14%, transparent), transparent); }
+.pbd-frame::after { right: 0; background: linear-gradient(to left, color-mix(in srgb, var(--sl-color-text, #23262f) 18%, transparent), transparent); }
+.pbd-frame[data-more-right="true"]::after, .pbd-frame[data-more-left="true"]::before { opacity: 1; }
+.pbd-scroll { overflow: auto; max-height: 420px; max-width: 100%; scrollbar-color: var(--sl-color-gray-3, #5a5f6b) transparent; scrollbar-width: thin; }
+.pbd-table { border-collapse: collapse; min-width: 100%; width: max-content; font-family: ${MONO}; font-size: 12px; line-height: 1.5; }
 .pbd-num { width: 1%; min-width: 3.2ch; padding: 0 8px; text-align: right; color: var(--sl-color-gray-3, #5a5f6b); user-select: none; font-variant-numeric: tabular-nums; }
 .pbd-mark { width: 2ch; text-align: center; user-select: none; }
 .pbd-text { padding: 0 8px 0 4px; white-space: pre; }

@@ -228,13 +228,18 @@ describe("reply and resolve go through the write gate", () => {
     const d = await mount();
     openThreads(d);
     api.threadResolve.mockResolvedValue({ threadId: "u1", isResolved: true, changed: true, dryRun: true });
-    const confirm = vi.fn(() => false);
+    const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     resolveBtn(d).click();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("immediately"));
+    const ask = d.shadow.querySelector("article.thread[data-thread-id=u1] .inline-confirm")!;
+    expect(ask.textContent).toContain("immediately");
+    expect(confirm).not.toHaveBeenCalled(); // inline, never window.confirm
     expect(api.threadResolve).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true);
+    [...ask.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click();
+    expect(d.shadow.querySelector(".inline-confirm")).toBeNull();
+    expect(api.threadResolve).not.toHaveBeenCalled();
     resolveBtn(d).click();
+    [...d.shadow.querySelectorAll<HTMLButtonElement>(".inline-confirm button")].find((b) => b.textContent === "Resolve")!.click();
     await flush();
     expect(api.threadResolve).toHaveBeenCalledWith("u1", true);
     expect(d.shadow.querySelector("article.thread[data-thread-id=u1]")!.classList.contains("resolved")).toBe(true);
@@ -330,9 +335,9 @@ describe("a synced reply is shown once", () => {
     expect(composer.hasAttribute("hidden")).toBe(false);
     expect(composer.querySelector<HTMLTextAreaElement>("textarea:not(.mono)")!.value).toBe(BODY);
     composer.querySelector<HTMLButtonElement>(".composer-foot button:not(.primary):not(.suggest-btn):not(.copy-text)")!.click(); // Cancel
-    vi.stubGlobal("confirm", () => true);
     api.deleteDraft.mockResolvedValue({ ok: true });
     card.querySelector<HTMLButtonElement>(".reply-delete")!.click();
+    [...card.querySelectorAll<HTMLButtonElement>(".inline-confirm button")].find((b) => b.textContent === "Delete")!.click();
     await flush();
     expect(api.deleteDraft).toHaveBeenCalledWith("d1");
     expect(d.shadow.querySelector(".foot-count")!.textContent).toBe("No comments yet");

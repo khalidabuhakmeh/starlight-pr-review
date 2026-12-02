@@ -4,6 +4,7 @@ import type { Draft } from "../shared/types.js";
 import { MAX_COMMENT_CHARS } from "../shared/format-body.js";
 import type { Gate } from "./ctx.js";
 import { actorLabel } from "./avatar.js";
+import { askInline } from "./confirm.js";
 import { button, h } from "./dom.js";
 import { renderBody, safeHref } from "./rich-text.js";
 import { shortPath } from "./ctx.js";
@@ -21,8 +22,6 @@ export interface ThreadsDeps {
   goTo(t: ApiReviewThread): void;
   /** Edit one of the viewer's own pending replies (opens the composer on that draft). */
   editDraft?(d: Draft): void;
-  /** Resolve changes GitHub at once; ask first. Injected so tests don't need window.confirm. */
-  confirm?(msg: string): boolean;
 }
 
 export const lineLabel = (t: ApiReviewThread) =>
@@ -209,7 +208,7 @@ export class ThreadsPanel {
     }
     const canResolve = t.isResolved ? t.viewerCanUnresolve : t.viewerCanResolve;
     if (canResolve) {
-      const b = button(t.isResolved ? "Unresolve" : "Resolve", () => void this.resolve(t), "thread-resolve");
+      const b = button(t.isResolved ? "Unresolve" : "Resolve", () => this.askResolve(t, b), "thread-resolve");
       b.disabled = blocked;
       b.title = why || (t.isResolved ? "Reopen this thread on GitHub (immediate)" : "Resolve this thread on GitHub (immediate)");
       acts.append(b);
@@ -226,7 +225,7 @@ export class ThreadsPanel {
     const bar = h("div", "bar reply-controls");
     const blocked = !this.d.writable();
     const edit = button("Edit", () => this.d.editDraft?.(r), "reply-edit");
-    const del = button("Delete", () => void this.deleteReply(r), "reply-delete");
+    const del = button("Delete", () => askInline(bar, { message: "Delete this pending reply?", confirmLabel: "Delete", onConfirm: () => void this.deleteReply(r) }, del), "reply-delete");
     edit.disabled = del.disabled = blocked || !this.d.editDraft;
     if (blocked) edit.title = del.title = "Read-only right now.";
     bar.append(edit, del);
@@ -234,7 +233,6 @@ export class ThreadsPanel {
   }
 
   private async deleteReply(r: Draft) {
-    if (!(this.d.confirm ?? ((m: string) => confirm(m)))("Delete this pending reply?")) return;
     try {
       await this.d.store.removeReply(r.draftId);
     } catch (e) {
@@ -282,13 +280,21 @@ export class ThreadsPanel {
     return box;
   }
 
-  private async resolve(t: ApiReviewThread) {
+  /** Resolve changes GitHub at once, outside the pending review: ask first, in place. */
+  private askResolve(t: ApiReviewThread, from: HTMLElement) {
+    const acts = from.parentElement;
+    if (!acts) return;
     const to = !t.isResolved;
     const dry = this.d.getState()?.dryRun ? " (DRY RUN: nothing changes on GitHub)" : "";
-    const ok = (this.d.confirm ?? ((m: string) => confirm(m)))(
-      `${to ? "Resolve" : "Reopen"} this thread on GitHub now?\n\nThis takes effect immediately, outside your pending review.${dry}`,
+    askInline(
+      acts,
+      { message: `${to ? "Resolve" : "Reopen"} this thread on GitHub now? This takes effect immediately, outside your pending review.${dry}`, confirmLabel: to ? "Resolve" : "Reopen", danger: false, onConfirm: () => void this.resolve(t) },
+      from,
     );
-    if (!ok) return;
+  }
+
+  private async resolve(t: ApiReviewThread) {
+    const to = !t.isResolved;
     if (!this.d.writable()) return this.d.flash(this.d.gate(t.path).ok ? "Read-only right now." : (this.d.gate(t.path) as { reason: string }).reason, "info");
     // the store flips the state at once (render + bubble); say so now, and undo the claim if GitHub refuses
     const done = this.d.store.resolve(t.id, to);
