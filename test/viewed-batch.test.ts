@@ -28,7 +28,9 @@ function fakeGithub(onMutation?: (vars: Record<string, any>, query: string) => u
     calls.push({ url, query: b.query, vars: b.variables });
     if (b.query && /^\s*query/.test(b.query) && b.query.includes("viewer")) return json({ data: { viewer: { login: "me", avatarUrl: "" }, repository: { pullRequest: { id: "PR_NODE", headRefOid: HEAD, baseRefOid: "x", author: { login: "me" }, title: "T", url: "u" } } } });
     if (b.query?.includes("mutation")) {
-      return json(onMutation ? onMutation(b.variables, b.query) : { data: Object.fromEntries(Object.keys(b.variables).filter((k) => /^p\d+$/.test(k)).map((k) => [`m${k.slice(1)}`, { pullRequest: { id: b.variables.pr } }])) });
+      const custom = onMutation?.(b.variables, b.query);
+      if (custom instanceof Response) return custom;
+      return json(onMutation ? custom : { data: Object.fromEntries(Object.keys(b.variables).filter((k) => /^p\d+$/.test(k)).map((k) => [`m${k.slice(1)}`, { pullRequest: { id: b.variables.pr } }])) });
     }
     return json({});
   });
@@ -65,7 +67,7 @@ describe("GitHubClient.setFilesViewed", () => {
     const { client } = mkClient(gh);
     await client.loadPullRequest();
     gh.calls.length = 0;
-    const failed = await client.setFilesViewed([{ path: "a.md", viewed: true }, { path: "b.md", viewed: false }, { path: "c.md", viewed: true }]);
+    const { failed } = await client.setFilesViewed([{ path: "a.md", viewed: true }, { path: "b.md", viewed: false }, { path: "c.md", viewed: true }]);
     expect(failed.size).toBe(0);
     expect(gh.calls).toHaveLength(1);
     expect(gh.calls[0]!.vars).toEqual({ pr: "PR_NODE", p0: "a.md", p1: "b.md", p2: "c.md" });
@@ -85,15 +87,51 @@ describe("GitHubClient.setFilesViewed", () => {
   it("a failure on one alias fails only that path", async () => {
     const gh = fakeGithub((vars) => ({ data: { m0: { pullRequest: { id: "x" } }, m1: null, m2: { pullRequest: { id: "x" } } }, errors: [{ message: "Could not resolve path", type: "NOT_FOUND", path: ["m1"] }] }));
     const { client } = mkClient(gh);
-    const failed = await client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }, { path: "c", viewed: true }]);
+    const { failed } = await client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }, { path: "c", viewed: true }]);
     expect([...failed.keys()]).toEqual(["b"]);
     expect(failed.get("b")).toMatch(/Could not resolve/);
   });
   it("a null payload without errors[] fails that path; a request-level error fails the whole batch", async () => {
     const nul = mkClient(fakeGithub(() => ({ data: { m0: { pullRequest: null }, m1: { pullRequest: { id: "x" } } } })));
-    expect([...(await nul.client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }])).keys()]).toEqual(["a"]);
+    expect([...(await nul.client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }])).failed.keys()]).toEqual(["a"]);
     const all = mkClient(fakeGithub(() => ({ errors: [{ message: "Bad credentials" }] })));
-    expect([...(await all.client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }])).keys()]).toEqual(["a", "b"]);
+    expect([...(await all.client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }])).failed.keys()]).toEqual(["a", "b"]);
+  });
+  it("fails closed: a non-2xx status fails the whole chunk even when errors[] is alias-scoped", async () => {
+    for (const status of [400, 403, 422, 500, 502]) {
+      const body = { data: { m0: { pullRequest: { id: "x" } }, m1: { pullRequest: { id: "x" } } }, errors: [{ message: "scoped", path: ["m1"] }] };
+      const { client } = mkClient(fakeGithub(() => new Response(JSON.stringify(body), { status })));
+      const { failed } = await client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }]);
+      expect([...failed.keys()], `status ${status}`).toEqual(["a", "b"]);
+    }
+  });
+  it("fails closed: an error whose path is not an alias of this chunk fails the whole chunk", async () => {
+    for (const path of [["m99"], ["m2"], ["other"], [], undefined, [0]]) {
+      const { client } = mkClient(fakeGithub(() => ({ data: { m0: { pullRequest: { id: "x" } }, m1: { pullRequest: { id: "x" } } }, errors: [{ message: "stray", ...(path ? { path } : {}) }] })));
+      const { failed } = await client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }]);
+      expect([...failed.keys()], JSON.stringify(path)).toEqual(["a", "b"]);
+    }
+  });
+  it("success needs a data payload for the alias: missing data, null data or an unknown-alias-only payload fail that file", async () => {
+    const miss = mkClient(fakeGithub(() => ({ data: { m0: { pullRequest: { id: "x" } } } })));
+    expect([...(await miss.client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }])).failed.keys()]).toEqual(["b"]);
+    const nul = mkClient(fakeGithub(() => ({ data: null })));
+    expect([...(await nul.client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }])).failed.keys()]).toEqual(["a", "b"]);
+    const wrong = mkClient(fakeGithub(() => ({ data: { m7: { pullRequest: { id: "x" } } } })));
+    expect([...(await wrong.client.setFilesViewed([{ path: "a", viewed: true }])).failed.keys()]).toEqual(["a"]);
+  });
+  it("beforeChunk runs before every chunk after the first; when it throws nothing more is sent and unsent paths fail", async () => {
+    const gh = fakeGithub();
+    const { client } = mkClient(gh);
+    await client.loadPullRequest();
+    gh.calls.length = 0;
+    const seen: number[] = [];
+    const boom = new Error("stale");
+    const r = await client.setFilesViewed(names.map((path) => ({ path, viewed: true })), async (i) => { seen.push(i); if (i === 2) throw boom; });
+    expect(seen).toEqual([1, 2]);
+    expect(gh.mutations()).toHaveLength(2); // chunks 0 and 1 went out, chunk 2 did not
+    expect(r.aborted).toBe(boom);
+    expect([...r.failed.keys()]).toEqual(names.slice(100));
   });
   it("large batches are split at 50 paths per request", async () => {
     const gh = fakeGithub();
@@ -109,7 +147,7 @@ describe("GitHubClient.setFilesViewed", () => {
     // prNodeId is needed; load it through the (read) transport first
     await client.loadPullRequest();
     gh.calls.length = 0;
-    const failed = await client.setFilesViewed([{ path: "a.md", viewed: true }, { path: "b.md", viewed: false }]);
+    const { failed } = await client.setFilesViewed([{ path: "a.md", viewed: true }, { path: "b.md", viewed: false }]);
     expect(failed.size).toBe(0);
     expect(gh.calls).toHaveLength(0);
     const dir = join(root, ".astro", "pr-review", "1", "dry-run");
@@ -135,9 +173,12 @@ class Fake {
     }
   }
 }
+/** Drains the microtask queue: everything here is promise-based (no timers, no I/O waits), so this is deterministic. */
+const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
 const N = 10;
-const names = Array.from({ length: N }, (_, i) => `src/content/docs/f${i}.md`);
-const mkFiles = (): PrFile[] => names.map((filename, i) => ({ filename, status: "modified", additions: 1, deletions: 1, patchSource: "api", patch: `@@ -1,2 +1,2 @@\n ctx\n-old ${i}\n+new ${i}` }));
+const M = 120;
+const names = Array.from({ length: M }, (_, i) => `src/content/docs/f${i}.md`);
+const mkFiles = (): PrFile[] => names.slice(0, M).map((filename, i) => ({ filename, status: "modified", additions: 1, deletions: 1, patchSource: "api", patch: `@@ -1,2 +1,2 @@\n ctx\n-old ${i}\n+new ${i}` }));
 
 function build(opts: { dryRun?: boolean; heads?: { pr: string }; gh?: ReturnType<typeof fakeGithub> } = {}) {
   const gh = opts.gh ?? fakeGithub();
@@ -160,7 +201,7 @@ describe("POST /viewed with batching", () => {
     const t = build();
     await t.client.loadPullRequest();
     t.gh.calls.length = 0;
-    const r = await t.post({ paths: names, viewed: true });
+    const r = await t.post({ paths: names.slice(0, N), viewed: true });
     expect(r.status).toBe(200);
     expect((r.body as ViewedResponse).files.map((f) => f.githubViewed)).toEqual(Array(N).fill("VIEWED"));
     expect(t.gh.calls.map((c) => (c.query ? "graphql" : "head"))).toEqual(["head", "graphql"]);
@@ -213,11 +254,11 @@ describe("POST /viewed with batching", () => {
     const slow = new Promise<void>((r) => (release = r));
     // the first request holds the mutex (its mutation is slow); the second queues behind it
     const orig = t.client.setFilesViewed.bind(t.client);
-    t.client.setFilesViewed = (async (items: any) => { await slow; return orig(items); }) as any;
+    t.client.setFilesViewed = (async (...a: [any, any]) => { await slow; return orig(...a); }) as any;
     const first = t.post({ paths: [names[0]!, names[1]!], viewed: true });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(); // the first holds the mutex, parked inside its mutation
     const second = t.post({ paths: [names[2]!, names[3]!], viewed: true });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(); // the second has passed validation and is queued on the mutex
     t.heads.pr = NEWER; // the PR moves while the second waits
     t.gh.calls.length = 0;
     release();
@@ -228,11 +269,37 @@ describe("POST /viewed with batching", () => {
     expect(t.gh.mutations().map((m) => m.vars)).toEqual([{ pr: "PR_NODE", p0: names[0], p1: names[1] }]); // only the first batch went out
     expect(t.deps.viewedStates!.has(names[2]!)).toBe(false);
   });
+  it("more than 50 files: the head is re-checked before each further chunk; a move between chunk 1 and 2 answers 409 and sends no stale chunk", async () => {
+    const heads = { pr: HEAD };
+    let sent = 0;
+    const gh = fakeGithub((vars) => {
+      if (++sent === 1) heads.pr = NEWER; // the PR is pushed right after the first chunk went out
+      return { data: Object.fromEntries(Object.keys(vars).filter((k) => /^p\d+$/.test(k)).map((k) => [`m${k.slice(1)}`, { pullRequest: { id: "x" } }])) };
+    });
+    const t = build({ gh, heads });
+    await t.client.loadPullRequest();
+    gh.calls.length = 0;
+    const r = await t.post({ paths: names.slice(0, 120), viewed: true });
+    expect(r.status).toBe(409);
+    expect(r.body.details).toMatchObject({ reason: "pr-updated", prHead: NEWER });
+    expect(gh.mutations()).toHaveLength(1); // only chunk 0
+    // chunk 0's files keep their outcome; the unsent ones are not claimed as synced
+    expect(names.slice(0, 50).every((n) => t.deps.viewedStates!.get(n) === "VIEWED")).toBe(true);
+    expect(names.slice(50).some((n) => t.deps.viewedStates!.has(n))).toBe(false);
+  });
+  it("more than 50 files, head stable: 1 + 1 (+1 re-check) per further chunk, all files synced", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    t.gh.calls.length = 0;
+    const r = await t.post({ paths: names.slice(0, 120), viewed: true });
+    expect(r.status).toBe(200);
+    expect(t.gh.calls.map((c) => (c.query ? "m" : "h")).join("")).toBe("hmhmhm");
+  });
   it("a head that moved: 409 and no mutation request at all", async () => {
     const t = build({ heads: { pr: NEWER } });
     await t.client.loadPullRequest();
     t.gh.calls.length = 0;
-    const r = await t.post({ paths: names, viewed: true });
+    const r = await t.post({ paths: names.slice(0, N), viewed: true });
     expect(r.status).toBe(409);
     expect(t.gh.mutations()).toHaveLength(0);
   });
@@ -240,7 +307,7 @@ describe("POST /viewed with batching", () => {
     const t = build({ dryRun: true });
     await t.client.loadPullRequest();
     t.gh.calls.length = 0;
-    const r = (await t.post({ paths: names, viewed: true })).body as ViewedResponse;
+    const r = (await t.post({ paths: names.slice(0, N), viewed: true })).body as ViewedResponse;
     expect(r.dryRun).toBe(true);
     expect(r.files.every((f) => f.githubViewed === "VIEWED" && !f.syncError)).toBe(true);
     expect(t.gh.mutations()).toHaveLength(0);

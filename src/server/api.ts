@@ -1174,11 +1174,14 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       // write must not act on a head verified before the wait. Viewed is not line-anchored, so local checkout drift is
       // irrelevant, but old fingerprints stay "known" after a push, so a newer remote head than the indexed one means
       // unseen changes could be marked Viewed on GitHub: 409 / 502 before any write.
-      const prHead = (await d.drift.check()).prHead;
-      if (!prHead) throw new HttpError(502, "Cannot verify the PR head on GitHub; nothing was changed");
-      if (!sameSha(prHead, d.pr.headRefOid)) {
-        throw new HttpError(409, "The PR was updated since this review was loaded. Reload (npm run review -- <n> --refresh); nothing was marked.", { reason: "pr-updated", indexedHead: d.pr.headRefOid, prHead });
-      }
+      const verifyHead = async () => {
+        const prHead = (await d.drift.check()).prHead;
+        if (!prHead) throw new HttpError(502, "Cannot verify the PR head on GitHub; nothing was changed");
+        if (!sameSha(prHead, d.pr.headRefOid)) {
+          throw new HttpError(409, "The PR was updated since this review was loaded. Reload (npm run review -- <n> --refresh); nothing was marked.", { reason: "pr-updated", indexedHead: d.pr.headRefOid, prHead });
+        }
+      };
+      await verifyHead();
       const affected = [...new Set([...fps.map((x) => owner.get(x)!), ...paths])];
       const at = opts.now ? localIso(opts.now()) : localIso();
 
@@ -1222,15 +1225,23 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         return (m.viewed && gh !== "VIEWED") || (!m.viewed && gh === "VIEWED") ? [{ path: p, viewed: m.viewed }] : [];
       });
       let failed = new Map<string, string>();
+      let aborted: unknown;
       if (flips.length) {
         try {
-          failed = await d.client.setFilesViewed(flips);
+          // The head was verified just above (chunk 0). Every further chunk (more than 50 files) re-checks the head AND that this
+          // request still belongs to the active review, inside the mutex, before it is sent. A failed check stops the batch: chunks
+          // already sent keep their outcome, unsent files come back failed, and the 409 is then answered below.
+          ({ failed, aborted } = await d.client.setFilesViewed(flips, async () => {
+            await current(d);
+            await verifyHead();
+          }));
         } catch (e) {
           const msg = mapGitHubError(e).message;
           failed = new Map(flips.map((x) => [x.path, msg]));
         }
         for (const x of flips) if (!failed.has(x.path)) d.viewedStates?.set(x.path, x.viewed ? "VIEWED" : "UNVIEWED");
       }
+      if (aborted) throw aborted;
       for (const p of affected) {
         const syncError = failed.get(p);
         results.push({ path: p, viewed: models.get(p)!.viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}) });

@@ -10,7 +10,8 @@
  *  - the server's `files`/`progress` are applied only when nothing newer is pending, i.e. when they are the newest word.
  */
 import type { ApiFile, ApiState } from "../shared/api.js";
-import { api, type ApiError } from "./api.js";
+import { api, viewedKeepalive, type ApiError } from "./api.js";
+import { registerViewedFlush } from "./viewed-flush.js";
 import { computeProgress, mergeResults } from "./viewed-model.js";
 
 type Unit = string; // "f:<fingerprint>" for a change, "p:<path>" for a file without changes
@@ -34,18 +35,21 @@ export class ViewedStore {
   private confirmed = new Map<Unit, boolean>();
   /** Intents not yet sent. */
   private pending = new Map<Unit, boolean>();
+  /** What the request now in flight carries, per unit: the server will have this value by the time a flushed request arrives. */
+  private inflight = new Map<Unit, boolean>();
   private waiters: Array<(ok: boolean) => void> = [];
   private pumping = false;
   /** Requests sent so far (observability for tests/diagnostics). */
   requests = 0;
 
+  private unregister: () => void;
+
   constructor(
     private getState: () => ApiState | undefined,
     private blocked: () => string | null = () => null,
-    /** Quiet window before a request is sent: toggles made inside it share ONE request (one GitHub round trip). 0 = send at once. */
-    private windowMs = 0,
-  ) {}
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  ) {
+    this.unregister = registerViewedFlush(() => this.flush());
+  }
 
   subscribe(fn: () => void) {
     if (this.disposed) return () => {};
@@ -53,12 +57,49 @@ export class ViewedStore {
     return () => void this.subs.delete(fn);
   }
   dispose() {
+    this.flush();
+    this.unregister();
     this.disposed = true;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
     this.subs.clear();
     this.waiters.splice(0).forEach((r) => r(false));
   }
+  /**
+   * The page is going away (dispose, pagehide, navigation): send every queued-but-unsent toggle NOW as keepalive requests (marks, then
+   * unmarks; a unit has one pending value, so they never conflict). They carry the page's binding; the server's mutex orders them after
+   * the request already in flight, so the newest intent still wins. The request in flight is not touched. Nothing is sent when the
+   * write gate is closed.
+   */
+  flush(): void {
+    const s = this.getState();
+    if (!s || !this.pending.size || this.blocked()) return;
+    const batch = [...this.pending].filter(([u, v]) => (this.inflight.get(u) ?? this.confirmed.get(u)) !== v);
+    this.pending.clear();
+    for (const value of [true, false]) {
+      const units = batch.filter(([, v]) => v === value).map(([u]) => u);
+      if (!units.length) continue;
+      const body = this.build(s, units, value);
+      const CHUNK = 200; // keepalive bodies are limited to 64 KiB
+      const paths = body.paths ?? [];
+      const fps = body.fingerprints ?? [];
+      for (let i = 0; i < paths.length; i += CHUNK) viewedKeepalive({ paths: paths.slice(i, i + CHUNK), viewed: value });
+      for (let i = 0; i < fps.length; i += CHUNK) viewedKeepalive({ fingerprints: fps.slice(i, i + CHUNK), viewed: value });
+      this.requests++;
+    }
+    this.waiters.splice(0).forEach((r) => r(false));
+  }
+
+  /**
+   * A copy of `s` holding only what the server has confirmed: every unit with a flip that is queued or in flight is shown with the
+   * value it had before. This is what may be cached for the next page; a toggle that is not saved yet must never look saved.
+   */
+  confirmedView(s: ApiState): ApiState {
+    if (!this.confirmed.size) return s;
+    const c = JSON.parse(JSON.stringify(s)) as ApiState;
+    for (const [u, v] of this.confirmed) this.setLocal(c, u, v);
+    this.refreshDerived(c);
+    return c;
+  }
+
   private emit() {
     this.subs.forEach((f) => f());
   }
@@ -116,18 +157,8 @@ export class ViewedStore {
     this.emit();
     return new Promise<boolean>((res) => {
       this.waiters.push(res);
-      this.schedule();
-    });
-  }
-
-  /** Start the pump now, or after the coalescing window (only the first toggle arms it; the rest join the same batch). While a request is in flight the pump loop picks new intents up itself. */
-  private schedule() {
-    if (this.pumping || this.timer) return;
-    if (this.windowMs <= 0) return void this.pump();
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
       void this.pump();
-    }, this.windowMs);
+    });
   }
 
   /** Build the requests for `units` (all with value `viewed`): whole files as `paths`, partial files as `fingerprints`. */
@@ -207,8 +238,9 @@ export class ViewedStore {
     }
     this.requests++;
     const body = this.build(s, units, viewed);
+    this.inflight = new Map(units.map((u) => [u, viewed]));
     try {
-      const r = await api.viewed(body);
+      const r = await api.viewed(body).finally(() => (this.inflight = new Map()));
       if (this.disposed) return true;
       for (const u of units) {
         this.confirmed.set(u, viewed);

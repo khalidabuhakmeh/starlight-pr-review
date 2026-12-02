@@ -3,7 +3,7 @@ import { createLogger, redactString, type Logger } from "../log.js";
 import type { ApiIssueComment, ApiReviewSummary, ApiReviewThread } from "../../shared/api.js";
 import * as Q from "./queries.js";
 import { mapIssueComment, mapReview, mapThread } from "./threads.js";
-import type { GraphqlBody, HttpResult, Transport } from "./transport.js";
+import type { GraphqlBody, GraphqlError, HttpResult, Transport } from "./transport.js";
 
 // ---- idempotency marker ----
 // Verified 2026-12-02 with the render-only `gh api markdown -f text='a <!-- pr-review:draft:x --> b' -f mode=gfm`:
@@ -187,43 +187,66 @@ export class GitHubClient {
   }
 
   /**
-   * Several Viewed flips in ONE GraphQL request (aliased mutations; one `gh` process instead of one per file). Returns an error
-   * message per failed path, so the caller rolls back / reports per file. Chunked at 50 paths per request. A path is sent once
-   * (last value wins). A request-level failure fails every path of its chunk; one failed alias fails only its own path.
+   * Several Viewed flips as aliased GraphQL mutations, 50 paths per request (usually exactly one request = one `gh` process).
+   * A path is sent once (last value wins). Returns an error message per path that did NOT succeed; the rest succeeded.
+   *
+   * Fail closed: a path succeeds only when its chunk came back with a 2xx status AND a data payload for that path's alias. Any non-2xx
+   * status, any error without an alias of THIS chunk (no path, or e.g. `["m99"]`), or a thrown request fails the whole chunk. Only an
+   * alias-scoped error on an otherwise healthy 2xx response fails just its own path.
+   *
+   * `beforeChunk(i)` runs before every chunk after the first (the caller has verified the head just before calling this for chunk 0). If
+   * it throws, nothing further is sent: the chunks already sent keep their outcome, every unsent path is reported failed, and the error
+   * is returned as `aborted` for the caller to surface.
    */
-  async setFilesViewed(items: { path: string; viewed: boolean }[]): Promise<Map<string, string>> {
+  async setFilesViewed(items: { path: string; viewed: boolean }[], beforeChunk?: (chunk: number) => Promise<void>): Promise<{ failed: Map<string, string>; aborted?: unknown }> {
     const failed = new Map<string, string>();
     const last = new Map<string, boolean>();
     for (const it of items) last.set(it.path, it.viewed); // last-write-wins per path
     const uniq = [...last].map(([path, viewed]) => ({ path, viewed }));
-    if (!uniq.length) return failed;
+    if (!uniq.length) return { failed };
     if (!this.prNodeId) await this.loadPullRequest();
-    for (let at = 0; at < uniq.length; at += 50) {
+    for (let at = 0, i = 0; at < uniq.length; at += 50, i++) {
       const chunk = uniq.slice(at, at + 50);
+      if (i > 0 && beforeChunk) {
+        try {
+          await beforeChunk(i);
+        } catch (e) {
+          for (const c of uniq.slice(at)) failed.set(c.path, "not sent: the PR changed or the review was switched while the batch was being sent");
+          return { failed, aborted: e };
+        }
+      }
       const vars: Record<string, unknown> = { pr: this.prNodeId };
-      chunk.forEach((c, i) => (vars[`p${i}`] = c.path));
+      chunk.forEach((c, k) => (vars[`p${k}`] = c.path));
+      const failAll = (msg: string) => chunk.forEach((c) => failed.set(c.path, msg));
       let res: HttpResult<GraphqlBody>;
       try {
         res = await this.call(Q.viewedBatch(chunk), vars);
       } catch (e) {
-        for (const c of chunk) failed.set(c.path, (e as Error).message);
+        failAll((e as Error).message);
         continue;
       }
       const errs = res.body?.errors ?? [];
-      const global = errs.filter((e) => typeof e.path?.[0] !== "string" || !/^m\d+$/.test(e.path[0] as string));
-      if (global.length || (res.status >= 400 && !errs.length)) {
-        const msg = global.length ? global.map((e) => e.message).join("; ") : `GitHub HTTP ${res.status}`;
-        for (const c of chunk) failed.set(c.path, msg);
+      const aliasOf = (e: GraphqlError): number | null => {
+        const m = typeof e.path?.[0] === "string" ? /^m(\d+)$/.exec(e.path[0]) : null;
+        return m && Number(m[1]) < chunk.length ? Number(m[1]) : null;
+      };
+      if (res.status < 200 || res.status >= 300) {
+        failAll(errs.length ? errs.map((e) => e.message).join("; ") : `GitHub HTTP ${res.status}`);
         continue;
       }
-      chunk.forEach((c, i) => {
-        const mine = errs.filter((e) => e.path?.[0] === `m${i}`);
-        const payload = (res.body?.data as any)?.[`m${i}`];
+      const stray = errs.filter((e) => aliasOf(e) === null);
+      if (stray.length) {
+        failAll(stray.map((e) => e.message).join("; "));
+        continue;
+      }
+      chunk.forEach((c, k) => {
+        const mine = errs.filter((e) => aliasOf(e) === k);
+        const payload = (res.body?.data as any)?.[`m${k}`];
         if (mine.length) failed.set(c.path, mine.map((e) => e.message).join("; "));
-        else if (!payload?.pullRequest) failed.set(c.path, `GitHub returned null for ${c.viewed ? "markFileAsViewed" : "unmarkFileAsViewed"}`);
+        else if (!payload?.pullRequest) failed.set(c.path, `GitHub returned no result for ${c.viewed ? "markFileAsViewed" : "unmarkFileAsViewed"}`);
       });
     }
-    return failed;
+    return { failed };
   }
 
   /** The viewer's own PENDING review on this PR, if any (read only). */

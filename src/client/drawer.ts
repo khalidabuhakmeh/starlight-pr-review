@@ -114,7 +114,7 @@ export class Drawer {
     if (s.drift.indexStale) return "The PR was updated on GitHub. Refresh the review to work on the new changes.";
     return null;
   }
-  readonly viewed = new ViewedStore(() => this.state, () => this.writeBlock(), 150);
+  readonly viewed = new ViewedStore(() => this.state, () => this.writeBlock());
   /** Wiring for inline previews of non-page files (T1.20). Viewing is always allowed; every write goes through gate(). */
   private blobDeps: BlobPreviewDeps = {
     api: defaultBlobApi(bootstrap),
@@ -525,12 +525,13 @@ export class Drawer {
   private saveSoon() {
     if (!this.alive) return;
     clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => this.alive && this.state && saveCache(this.state), 50);
+    this.saveTimer = window.setTimeout(() => this.alive && this.state && saveCache(this.viewed.confirmedView(this.state)), 50);
   }
   /** Leaving the page: persist state and drawer scroll so the next page renders the drawer synchronously. */
   private onHide = () => {
     if (!this.alive) return;
-    if (this.state) saveCache(this.state);
+    this.viewed.flush(); // queued toggles are sent now (keepalive); what is cached is only what the server has confirmed
+    if (this.state) saveCache(this.viewed.confirmedView(this.state));
     try {
       session().setItem(SCROLL_KEY, String(this.bodyEl.scrollTop));
     } catch {
@@ -1324,7 +1325,7 @@ export class Drawer {
       this.state = state;
       setContentPrefix(state.contentPrefix);
       this.fresh = true;
-      saveCache(state);
+      saveCache(this.viewed.confirmedView(state));
       if (changed) {
         this.drafts.replaceAll(state.drafts);
         this.renderAll();
