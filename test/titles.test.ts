@@ -56,7 +56,7 @@ class Fake {
 }
 
 describe("file titles and sections in /state", () => {
-  const setup = () => {
+  const setup = (sidebar?: readonly unknown[]) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "prr-titles-")));
     const readSource = vi.fn(async (p: string) => {
       if (!(p in SRC)) throw new Error("no such file " + p);
@@ -73,7 +73,7 @@ describe("file titles and sections in /state", () => {
       drift: new DriftGuard({ getLocalHead: async () => HEAD, getPrHead: async () => HEAD }), client: {} as any, viewedStates: null, readSource, readBaseSource,
     };
     const fake = new Fake();
-    registerApi(fake as any, { root, contentPrefix: "src/content/docs/", loadDeps: async () => deps });
+    registerApi(fake as any, { root, contentPrefix: "src/content/docs/", loadDeps: async () => deps, ...(sidebar ? { sidebar } : {}) });
     return { fake, readSource, readBaseSource };
   };
   const by = (s: ApiState, tail: string) => s.files.find((x) => x.path.endsWith(tail))!;
@@ -87,6 +87,16 @@ describe("file titles and sections in /state", () => {
     expect(by(s, "guides/gone.md").title).toBe("Gone"); // removed: not read at head
     expect(titleFromPath(`${P}api/index.mdx`, P)).toBe("Api");
     expect(titleFromPath(`${P}guides/overview/index.md`, P)).toBe("Overview");
+  });
+
+  it("section.order: the site's sidebar position when the sidebar is known; absent without one", async () => {
+    const sidebar = [{ label: "API", items: [{ autogenerate: { directory: "api" } }] }, { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] }];
+    const s = await setup(sidebar).fake.state();
+    expect(by(s, "api/index.mdx").section).toMatchObject({ key: "api", order: 0 });
+    expect(by(s, "upgrades/v8.md").section).toMatchObject({ key: "guides/upgrades", order: 1 }); // nested folder: the sidebar entry that holds it
+    expect(by(s, "docs/index.mdx")?.section).toBeUndefined();
+    const raw = await setup().fake.state();
+    expect(by(raw, "api/index.mdx").section).toEqual({ key: "api", label: "Api" }); // raw prReview(): no order key at all
   });
 
   it("section: top folder plus sub-folder, labelled by the prettified folder name", async () => {

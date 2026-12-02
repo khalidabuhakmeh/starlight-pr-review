@@ -131,7 +131,7 @@ describe("empty sections are not shown", () => {
 });
 
 describe("calmer header", () => {
-  it("line 1 is 'PR #5 · title' with a link; line 2 is '@author · Dry run · n/m viewed' with a thin bar", async () => {
+  it("line 1 is 'PR #5 · title' with a link; line 2 is '@author, Dry run, n/m viewed' (spacing, no dot separators) with a thin bar", async () => {
     const d = await mount();
     const h1 = d.shadow.querySelector(".head-line .title")!;
     expect(h1.textContent).toBe("PR #5 · Every change type in one PR");

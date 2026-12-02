@@ -66,8 +66,8 @@ export interface ApiFile {
   title?: string;
   /** Renamed pages only: the title at the base commit, when it differs from `title`. */
   previousTitle?: string;
-  /** Pages only: sidebar area for grouping, e.g. { key: "guides/advanced", label: "Guides › Advanced" }. First segment under the docs dir, plus the second when it is a folder. Each label comes from the adapter's `sectionLabel` hook; by default the Starlight sidebar group for that folder, else the prettified folder name. Pages directly in the docs root have none. */
-  section?: { key: string; label: string };
+  /** Pages only: sidebar area for grouping, e.g. { key: "guides/advanced", label: "Guides › Advanced" }. First segment under the docs dir, plus the second when it is a folder. Each label comes from the adapter's `sectionLabel` hook; by default the Starlight sidebar group for that folder, else the prettified folder name. Pages directly in the docs root have none. `order` is the section's position in the site's Starlight sidebar (0-based, top-level entry); set only when the server has the sidebar config and it mentions the folder. The drawer lists groups in that order. */
+  section?: { key: string; label: string; order?: number };
   /** Hunks in file order. Empty when no patch is available (then only FILE comments are possible). */
   hunks: ApiHunk[];
   /** Binary files only (see ApiBinary). */

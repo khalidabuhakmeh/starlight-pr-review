@@ -348,6 +348,37 @@ describe("focus containment", () => {
     stray.remove();
   });
 
+  it("beside the composer, Tab runs modal toolbar, diff, composer, then round to the toolbar (Shift+Tab reverses)", async () => {
+    const { d } = await openA0();
+    plusAdd(d).click();
+    await flush();
+    const vis = (root: Element) => [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((x) => !x.hidden && !x.closest("[hidden]"));
+    const dlgItems = vis(dm(d)!);
+    const compItems = vis(d.shadow.querySelector(".composer")!);
+    expect(dlgItems.length).toBeGreaterThan(1);
+    expect(compItems.length).toBeGreaterThan(0);
+    expect(dlgItems[0]!.closest(".dm-top, .dm-head, header, .dm-actions, .dm") !== null).toBe(true);
+    const ring = [...dlgItems, ...compItems];
+    ring[0]!.focus();
+    const seen: HTMLElement[] = [ring[0]!];
+    for (let i = 1; i <= ring.length; i++) {
+      const e = keydown(d.shadow.activeElement as HTMLElement, "Tab");
+      expect(e.defaultPrevented).toBe(true);
+      seen.push(d.shadow.activeElement as HTMLElement);
+    }
+    expect(seen.slice(0, ring.length)).toEqual(ring);
+    expect(seen[ring.length]).toBe(ring[0]); // wrapped
+    // last modal control -> first composer control; first modal control backwards -> last composer control
+    dlgItems[dlgItems.length - 1]!.focus();
+    keydown(dlgItems[dlgItems.length - 1]!, "Tab");
+    expect(d.shadow.activeElement).toBe(compItems[0]);
+    ring[0]!.focus();
+    const sh = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true, composed: true });
+    ring[0]!.dispatchEvent(sh);
+    expect(sh.defaultPrevented).toBe(true);
+    expect(d.shadow.activeElement).toBe(ring[ring.length - 1]);
+  });
+
   it("closing the composer returns focus to the line button when it is still there", async () => {
     const { d } = await openA0();
     plusAdd(d).focus();

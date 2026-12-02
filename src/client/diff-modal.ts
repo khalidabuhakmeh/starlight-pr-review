@@ -35,6 +35,8 @@ export interface DiffModalDeps {
   showOnPage(file: ApiFile, hunk: ApiHunk): void;
   /** Width in px the drawer occupies; the modal leaves it uncovered while a comment is being written. */
   reserve(): number;
+  /** The comment composer shown beside the modal, when open: Tab moves modal toolbar → diff → composer (then back to the toolbar). */
+  composerEl?(): HTMLElement | null;
   /** Where focus goes when the opener is gone (its row was re-rendered). */
   restoreFocus?(path: string, hunkIndex: number): HTMLElement | null;
   /** The modal closed (after focus went back). */
@@ -131,7 +133,8 @@ export class DiffModal {
 
   /** Tab stays inside the dialog, wherever focus is (not while a comment is being written in the drawer beside it). */
   private onTrap = (e: KeyboardEvent) => {
-    if (e.key !== "Tab" || this.composing || !this.dlg || !this.wrap) return;
+    if (e.key !== "Tab" || !this.dlg || !this.wrap) return;
+    if (this.composing) return this.beside(e);
     if (!this.inside(e.composedPath?.(), e.target)) {
       e.preventDefault();
       this.focusInside();
@@ -153,6 +156,23 @@ export class DiffModal {
       first.focus();
     }
   };
+
+  /** Beside the composer there is no trap, but the order is fixed: modal toolbar, diff, then the composer, and round again. Elsewhere Tab keeps its natural order. */
+  private beside(e: KeyboardEvent) {
+    const dlg = this.dlg!;
+    const comp = this.d.composerEl?.();
+    if (!comp || comp.hidden) return;
+    const vis = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => !x.hidden && !x.closest("[hidden]"));
+    const ring = [...vis(dlg), ...vis(comp)];
+    if (!ring.length) return;
+    const active = (dlg.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null;
+    const at = active ? ring.indexOf(active) : -1;
+    if (at < 0 && !(active && (active === dlg || active === this.body || dlg.contains(active) || comp.contains(active)))) return; // focus is elsewhere (the drawer's own controls): natural order
+    const from = at >= 0 ? at : active && comp.contains(active) ? ring.length - 1 : 0; // a container with tabindex=-1: start from its edge
+    const to = (from + (e.shiftKey ? -1 : 1) + ring.length) % ring.length;
+    e.preventDefault();
+    ring[to]!.focus();
+  }
 
   /** j / k step through changes; never while typing (the composer's textarea is editable, so shortcutFor says no). */
   private onKey = (e: KeyboardEvent) => {
