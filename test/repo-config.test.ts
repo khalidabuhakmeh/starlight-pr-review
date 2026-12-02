@@ -3,9 +3,17 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
+import prReview from "../src/index.js";
+import { resetRegistrations } from "../src/internal.js";
 import { itFileLink, itLink } from "./helpers/symlink.js";
-import { REPO_CONFIG_NAMES, decideTrust, parseArgs, repoConfigLine, repoConfigOrigin, resolveRepoConfig, reviewConfigSource, sensitiveChanges } from "../src/cli/lib.mjs";
+import { REPO_CONFIG_NAMES, decideTrust, parseArgs, repoConfigLine, repoConfigOrigin, resolveRepoConfig, validateRepoConfig, reviewConfigSource, sensitiveChanges } from "../src/cli/lib.mjs";
+
+// Astro's real (Vite-based) config loader. It is not a public export, so it is imported by file URL (test only).
+const astroDir = path.dirname(createRequire(import.meta.url).resolve("astro/package.json"));
+const loadConfigWithVite: (o: { configPath: string; fs: typeof fs; root: string }) => Promise<any> = async (o) =>
+  (await import(/* @vite-ignore */ pathToFileURL(path.join(astroDir, "dist/core/config/vite-load.js")).href)).loadConfigWithVite(o);
 
 let tmp: string, cache: string, wt: string, local: string;
 beforeEach(() => {
@@ -114,34 +122,166 @@ describe("printed hash line", () => {
   });
 });
 
+const libUrl = pathToFileURL(path.resolve("src/cli/lib.mjs")).href;
 describe("generated wrapper", () => {
   it("without a repo config it is the plain wrapper", () => {
     const src = reviewConfigSource("astro.config.mjs", "file:///i/index.js");
     expect(src).not.toContain("repoConfig");
     expect(src).toContain("prReview({ yieldToSite: true })");
   });
-  it("imports the repo config and passes only adapter and sidebar, with the guard forced last", () => {
-    const src = reviewConfigSource("astro.config.mjs", "file:///i/index.js", "./starlight-pr-review.config.mjs");
+  it("imports and validates the repo config, with the guard forced last", () => {
+    const src = reviewConfigSource("astro.config.mjs", "file:///i/index.js", "./starlight-pr-review.config.mjs", { libUrl, label: "docs/starlight-pr-review.config.mjs" });
     expect(src).toContain('import repoConfig from "./starlight-pr-review.config.mjs";');
-    expect(src).toContain("{ adapter: repoOptions.adapter, sidebar: repoOptions.sidebar, yieldToSite: true }");
+    expect(src).toContain(`import { validateRepoConfig } from ${JSON.stringify(libUrl)};`);
+    expect(src).toContain('{ ...validateRepoConfig(repoConfig, "docs/starlight-pr-review.config.mjs"), yieldToSite: true }');
     expect(src).toContain("prReview(reviewOptions)");
     expect(src).toContain('import base from "./astro.config.mjs";');
   });
   it("embeds a local file URL verbatim (JSON-escaped)", () => {
     const url = pathToFileURL("/a b/starlight-pr-review.config.ts").href;
-    expect(reviewConfigSource("astro.config.mjs", "file:///i/index.js", url)).toContain(`import repoConfig from ${JSON.stringify(url)};`);
+    expect(reviewConfigSource("astro.config.mjs", "file:///i/index.js", url, { libUrl, label: "x" })).toContain(`import repoConfig from ${JSON.stringify(url)};`);
   });
-  it("yieldToSite guard keeps working: the site registration wins, and a repo config cannot disable the guard", async () => {
-    // evaluate the generated wrapper with stub modules and inspect the options handed to prReview
+  it("hands the validated adapter/sidebar to the integration; a config cannot disable the guard", async () => {
     const dir = fs.mkdtempSync(path.join(tmp, "w-"));
     fs.writeFileSync(path.join(dir, "astro.config.mjs"), "export default { integrations: [{ name: 'site' }] };");
-    fs.writeFileSync(path.join(dir, "starlight-pr-review.config.mjs"), "export default { adapter: { a: 1 }, sidebar: [1], yieldToSite: false, other: 1 };");
+    fs.writeFileSync(path.join(dir, "starlight-pr-review.config.mjs"), "export default { adapter: { labelCasing: { a: 'A' } }, sidebar: [1], yieldToSite: false };");
     fs.writeFileSync(path.join(dir, "integration.mjs"), "export default (o) => ({ name: 'pr-review', o });");
-    fs.writeFileSync(path.join(dir, "astro.review.config.mjs"), reviewConfigSource("astro.config.mjs", pathToFileURL(path.join(dir, "integration.mjs")).href, "./starlight-pr-review.config.mjs"));
+    fs.writeFileSync(path.join(dir, "astro.review.config.mjs"), reviewConfigSource("astro.config.mjs", pathToFileURL(path.join(dir, "integration.mjs")).href, "./starlight-pr-review.config.mjs", { libUrl, label: "starlight-pr-review.config.mjs" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const mod = await import(pathToFileURL(path.join(dir, "astro.review.config.mjs")).href);
-    expect(mod.default.integrations.map((i: any) => i.name)).toEqual(["site", "pr-review"]);
-    expect(mod.default.integrations[1].o).toEqual({ adapter: { a: 1 }, sidebar: [1], yieldToSite: true });
+    expect(mod.default.integrations[1].o).toEqual({ adapter: { labelCasing: { a: "A" } }, sidebar: [1], yieldToSite: true });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown option "yieldToSite"'));
+    warn.mockRestore();
   });
+});
+
+describe("validateRepoConfig", () => {
+  const L = "docs/starlight-pr-review.config.mjs";
+  const warn = () => vi.fn();
+  it("accepts a full, correct config", () => {
+    const adapter = { sectionLabel: () => "x", labelCasing: { api: "API" }, previewUrl: "https://p/{pr}", theme: { accent: "red", font: "serif" }, client: "./c.ts" };
+    expect(validateRepoConfig({ adapter, sidebar: [] }, L, warn())).toEqual({ adapter, sidebar: [] });
+    expect(validateRepoConfig({ adapter: { previewUrl: () => undefined } }, L, warn())).toBeTruthy();
+    expect(validateRepoConfig({}, L, warn())).toEqual({});
+  });
+  it.each([[null], [undefined], [42], ["str"], [[]], [() => ({})]])("rejects a non-object default export (%s)", (v) => {
+    expect(() => validateRepoConfig(v, L, warn())).toThrow(new RegExp(`Invalid repo config ${L.replace(/\./g, "\\.")}: the default export must be an object`));
+  });
+  it.each([
+    [{ adapter: 3 }, "adapter must be an object"],
+    [{ adapter: "x" }, "adapter must be an object"],
+    [{ adapter: [] }, "adapter must be an object"],
+    [{ adapter: { sectionLabel: "no" } }, "adapter.sectionLabel must be a function"],
+    [{ adapter: { labelCasing: "no" } }, "adapter.labelCasing must be an object of strings"],
+    [{ adapter: { labelCasing: { api: 1 } } }, "adapter.labelCasing.api must be a string"],
+    [{ adapter: { previewUrl: 5 } }, "adapter.previewUrl must be a string pattern or a function"],
+    [{ adapter: { theme: "red" } }, "adapter.theme must be an object"],
+    [{ adapter: { theme: { accent: 1 } } }, "adapter.theme.accent must be a string"],
+    [{ adapter: { theme: { font: {} } } }, "adapter.theme.font must be a string"],
+    [{ adapter: { client: {} } }, "adapter.client must be a non-empty string"],
+    [{ adapter: { client: "" } }, "adapter.client must be a non-empty string"],
+    [{ sidebar: "nav" }, "sidebar must be an array"],
+    [{ sidebar: {} }, "sidebar must be an array"],
+  ])("rejects %j", (cfg, msg) => {
+    expect(() => validateRepoConfig(cfg, L, warn())).toThrow(`Invalid repo config ${L}: ${msg}`);
+  });
+  it("warns (does not fail) on unknown keys at each level", () => {
+    const w = vi.fn();
+    validateRepoConfig({ adaptor: {}, adapter: { prviewUrl: "x", theme: { colour: "r" } } }, L, w);
+    const msgs = w.mock.calls.map((c) => c[0]).join("\n");
+    expect(msgs).toContain('unknown option "adaptor"');
+    expect(msgs).toContain('unknown adapter option "prviewUrl"');
+    expect(msgs).toContain('unknown adapter.theme option "colour"');
+    expect(msgs).toContain(L);
+  });
+  it("the wrapper fails with the actionable error when the file's export is wrong", async () => {
+    const dir = fs.mkdtempSync(path.join(tmp, "bad-"));
+    fs.writeFileSync(path.join(dir, "astro.config.mjs"), "export default {};");
+    fs.writeFileSync(path.join(dir, "starlight-pr-review.config.mjs"), "export default { adapter: { sectionLabel: 'x' } };");
+    fs.writeFileSync(path.join(dir, "integration.mjs"), "export default () => ({ name: 'pr-review' });");
+    fs.writeFileSync(path.join(dir, "astro.review.config.mjs"), reviewConfigSource("astro.config.mjs", pathToFileURL(path.join(dir, "integration.mjs")).href, "./starlight-pr-review.config.mjs", { libUrl, label: "docs/starlight-pr-review.config.mjs" }));
+    await expect(import(pathToFileURL(path.join(dir, "astro.review.config.mjs")).href)).rejects.toThrow("docs/starlight-pr-review.config.mjs: adapter.sectionLabel must be a function");
+  });
+});
+
+describe("real integration + registration guard", () => {
+  afterEach(() => resetRegistrations());
+  const mkConfig = (adapter: any) => {
+    const dir = fs.mkdtempSync(path.join(tmp, "g-"));
+    fs.writeFileSync(path.join(dir, "astro.config.mjs"), "export default {};");
+    return { dir, repoOptions: validateRepoConfig({ adapter }, "starlight-pr-review.config.mjs") };
+  };
+  const setup = (integration: any, config: any) => {
+    const calls = { toolbar: 0, vite: [] as any[] };
+    const logs = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    integration.hooks["astro:config:setup"]({ command: "dev", config, logger: logs, addDevToolbarApp: () => { calls.toolbar++; }, injectScript: () => {}, updateConfig: (c: any) => calls.vite.push(c) });
+    return { calls, logs };
+  };
+  it("site registers the plugin and a repo config supplies options: the site's adapter wins, the launcher's stays inert", () => {
+    const root = pathToFileURL(path.resolve(tmp, "guard-site") + path.sep);
+    const base: any = { root, srcDir: pathToFileURL(path.resolve(tmp, "guard-site/src") + path.sep), markdown: { processor: { name: "unified", options: { rehypePlugins: [] } } } };
+    const siteAdapter = { client: "./site-client.ts", theme: { accent: "red" } };
+    const { repoOptions } = mkConfig({ client: "./repo-client.ts", theme: { accent: "blue" } });
+    const launcher = prReview({ ...repoOptions, yieldToSite: true });
+    const site = prReview({ adapter: siteAdapter as any });
+    const integrations: any[] = [];
+    const config = { ...base, integrations };
+    // Astro order: the launcher's wrapper appends its integration after the site's own
+    integrations.push(site, launcher);
+    const a = setup(site, config);
+    const b = setup(launcher, config);
+    expect(a.calls.toolbar).toBe(1);
+    expect(b.calls.toolbar).toBe(0);
+    const src = a.calls.vite.flatMap((c: any) => c.vite.plugins)[0].load("\0virtual:starlight-pr-review/client-adapter") as string;
+    expect(src).toContain("site-client.ts");
+    expect(src).not.toContain("repo-client.ts");
+    expect(src).toContain("red");
+    expect(b.calls.vite).toHaveLength(0);
+    expect(b.logs.warn).toHaveBeenCalledWith(expect.stringContaining("second registration stays inert"));
+  });
+  it("no site registration: the launcher registers with the repo config's adapter", () => {
+    const root = pathToFileURL(path.resolve(tmp, "guard-solo") + path.sep);
+    const { repoOptions } = mkConfig({ client: "./repo-client.ts", theme: { accent: "blue" } });
+    const launcher = prReview({ ...repoOptions, yieldToSite: true });
+    const config: any = { root, srcDir: pathToFileURL(path.resolve(tmp, "guard-solo/src") + path.sep), integrations: [launcher], markdown: { processor: { name: "unified", options: { rehypePlugins: [] } } } };
+    const r = setup(launcher, config);
+    expect(r.calls.toolbar).toBe(1);
+    expect(r.calls.vite.flatMap((c: any) => c.vite.plugins)[0].load("\0virtual:starlight-pr-review/client-adapter")).toContain("repo-client.ts");
+  });
+});
+
+describe("TypeScript repo configs through Astro's real config loader", () => {
+  const cases = [["ts"], ["mts"]] as const;
+  for (const [ext] of cases) for (const origin of ["pr", "local"] as const) {
+    it(`.${ext}, ${origin} origin: adapter arrives in the options`, async () => {
+      const name = `starlight-pr-review.config.${ext}`;
+      const site = fs.mkdtempSync(path.join(tmp, "ts-site-"));
+      const other = fs.mkdtempSync(path.join(tmp, "ts-local-"));
+      const body = `import type { PrReviewAdapter } from "starlight-pr-review";\nconst adapter: PrReviewAdapter = { client: "./c.ts", theme: { accent: "teal" }, previewUrl: (c) => "https://x/" + c.pr };\nexport default { adapter } satisfies { adapter: PrReviewAdapter };\n`.replace('import type { PrReviewAdapter } from "starlight-pr-review";\n', "type PrReviewAdapter = Record<string, unknown>;\n");
+      fs.writeFileSync(path.join(site, "astro.config.mjs"), "export default { integrations: [] };");
+      fs.writeFileSync(path.join(site, "integration.mjs"), "export default (o) => ({ name: 'pr-review', o });");
+      const cfgFile = path.join(origin === "pr" ? site : other, name);
+      fs.writeFileSync(cfgFile, body);
+      const specifier = origin === "pr" ? `./${name}` : pathToFileURL(cfgFile).href;
+      const configPath = path.join(site, "astro.review.config.mjs");
+      fs.writeFileSync(configPath, reviewConfigSource("astro.config.mjs", pathToFileURL(path.join(site, "integration.mjs")).href, specifier, { libUrl, label: name }));
+      const loaded: any = await loadConfigWithVite({ configPath, fs, root: site });
+      const opts = loaded.integrations.find((i: any) => i.name === "pr-review").o;
+      expect(opts.yieldToSite).toBe(true);
+      expect(opts.adapter.client).toBe("./c.ts");
+      expect(opts.adapter.theme).toEqual({ accent: "teal" });
+      expect(typeof opts.adapter.previewUrl).toBe("function");
+    }, 60_000);
+  }
+  it("loads with this package's real integration entry too", async () => {
+    const site = fs.mkdtempSync(path.join(tmp, "ts-real-"));
+    fs.writeFileSync(path.join(site, "astro.config.mjs"), "export default { integrations: [] };");
+    fs.writeFileSync(path.join(site, "starlight-pr-review.config.ts"), "export default { adapter: { theme: { accent: 'teal' } as { accent: string } } };");
+    const configPath = path.join(site, "astro.review.config.mjs");
+    fs.writeFileSync(configPath, reviewConfigSource("astro.config.mjs", pathToFileURL(path.resolve("src/index.ts")).href, "./starlight-pr-review.config.ts", { libUrl, label: "starlight-pr-review.config.ts" }));
+    const loaded: any = await loadConfigWithVite({ configPath, fs, root: site });
+    expect(loaded.integrations.map((i: any) => i.name)).toContain("pr-review");
+  }, 60_000);
 });
 
 describe("sensitive-change notice", () => {

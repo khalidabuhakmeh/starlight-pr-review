@@ -7,7 +7,7 @@ import net from "node:net";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PrNotFoundError, findPr } from "../shared/pr-detect.mjs";
 import {
   MIN_PORT, TRUST_QUERY, UNTRUSTED_WARNING, assertWorktreeSafe, decideTrust, describeTrust, sensitiveChanges, assertInside, cacheDir, fetchRefspec, fetchUrl,
@@ -44,11 +44,14 @@ Flags:
   --print-only           print every command without running it
   --allow-untrusted-code allow a PR from an outsider (fork PR whose author is not OWNER/MEMBER/COLLABORATOR). Requires
                          confirmation: type the PR number, or set PR_REVIEW_ALLOW_UNTRUSTED=<n> without a TTY.
+                         It also lets the PR's own repo config (starlight-pr-review.config.*) run; see --repo-config-from.
                          READ THE SECURITY SECTION OF THE PLUGIN README FIRST: the PR's code runs as you.
   --repo-config-from=pr|local
                          which copy of starlight-pr-review.config.{mjs,js,mts,ts} (in the site dir) to load. 'pr' (default)
                          is the PR's own file and is code that runs as you, so it is used only for PRs that pass the trust
                          gate. 'local' reads the file from YOUR checkout: the safe choice for untrusted PRs you allowed.
+                         Note: --allow-untrusted-code also lets the PR's repo config run; add --repo-config-from=local
+                         to use your own copy instead.
   --no-repo-config       do not load any repo config
   -h, --help             show this help
 
@@ -215,13 +218,14 @@ safe(); // PR-controlled symlinks must not redirect any write below
       repoCfg = origin === "local" ? resolveRepoConfig({ origin, topLevel, wt, cache, site }) : null;
       if (origin === "pr") console.log(`[print-only] repo config: the PR's copy would be read from the worktree`);
     } else repoCfg = resolveRepoConfig({ origin, topLevel, wt, cache, site });
-    if (!repoCfg && origin === "local" && opts.repoConfigFrom === "local" && !printOnly) { console.error(`--repo-config-from=local: no starlight-pr-review.config.{mjs,js,mts,ts} in ${site === "." ? "your checkout root" : site} of your checkout.`); process.exit(1); }
+    if (!repoCfg && origin === "local" && printOnly) console.log(`[print-only] repo config: --repo-config-from=local would fail: no starlight-pr-review.config.{mjs,js,mts,ts} in ${site === "." ? "your checkout root" : site} of your checkout.`);
+    if (!repoCfg && origin === "local" && !printOnly) { console.error(`--repo-config-from=local: no starlight-pr-review.config.{mjs,js,mts,ts} in ${site === "." ? "your checkout root" : site} of your checkout.`); process.exit(1); }
   }
   if (opts.noRepoConfig) log("repo config: disabled (--no-repo-config)");
   else if (origin === "off") log("repo config: none used (the PR did not pass the trust gate; pass --repo-config-from=local to use your checkout's copy)");
   else if (repoCfg) log(repoConfigLine(repoCfg));
   else if (!printOnly) log("repo config: none found");
-  const cfgSrc = reviewConfigSource(configFile, integrationUrl(path.dirname(fileURLToPath(import.meta.url))), repoCfg?.specifier ?? null);
+  const cfgSrc = reviewConfigSource(configFile, integrationUrl(path.dirname(fileURLToPath(import.meta.url))), repoCfg?.specifier ?? null, repoCfg ? { libUrl: pathToFileURL(fileURLToPath(import.meta.url).replace(/main\.mjs$/, "lib.mjs")).href, label: repoCfg.rel } : null);
   if (!printOnly) {
     // the PR tree must carry the config file the reviewer's checkout has, as a regular file
     if (!fs.existsSync(prCfg) || fs.lstatSync(prCfg).isSymbolicLink()) throw new Error(`The PR does not contain a regular file at ${path.posix.join(P.siteDirRel, configFile)}`);

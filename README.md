@@ -87,10 +87,13 @@ The generated `astro.review.config.mjs` imports this file and passes it to `prRe
 **This file is code and runs as you**, so it is treated like the PR's own code:
 
 - **Default (`--repo-config-from=pr`):** the PR's copy is used, only when the PR passed the trust gate (same-repo branch, or an `OWNER`, `MEMBER` or `COLLABORATOR` author), or you explicitly allowed it with `--allow-untrusted-code`. A PR that fails the gate is refused before anything is read.
-- **`--repo-config-from=local`:** your checkout's copy is used instead, whatever the PR contains. This is the safe choice for an untrusted PR you still want to review: the PR's own file is never loaded. (The PR's `astro.config` and components still run, so keep reading the security model.) The local file is imported in place by absolute file URL, not copied: nothing is written, its relative imports and packages resolve from your checkout, and the hash printed is of the file that runs.
+- **`--repo-config-from=local`:** your checkout's copy is used instead, whatever the PR contains. This is the safe choice for an untrusted PR you still want to review: the PR's own file is never loaded. (The PR's `astro.config` and components still run, so keep reading the security model.) The local file is imported in place by absolute file URL, not copied: nothing is written, and its relative imports and packages resolve from your checkout.
 - **`--no-repo-config`:** load no repo config at all.
-- The CLI always prints the file it uses before starting the server, with its path relative to the repo, which copy it is, and its sha256: `repo config: docs/starlight-pr-review.config.mjs (PR copy) sha256 <hex>`.
-- A symlink at the file or at any parent directory is refused. Changes to the file in a PR are also listed in the "changes build or runtime code" notice.
+- The CLI always prints the file it uses before starting the server, with its path relative to the repo, which copy it is, and its sha256 (of the file as it was when the CLI resolved it, just before the server imports it): `repo config: docs/starlight-pr-review.config.mjs (PR copy) sha256 <hex>`.
+- A symlink at the file or at any parent directory below the checkout or worktree root is refused (system symlinks above the root, such as `/var` or `/tmp`, are not an issue).
+- The default export is validated when the server loads it: it must be an object, `adapter` must match the adapter shape (functions where functions are expected, strings for `previewUrl`, `theme.accent`, `client`, and so on) and `sidebar` must be an array. A mistake stops the CLI with an error naming the file and the field. Unknown keys only produce a warning (likely typos).
+- `--allow-untrusted-code` also lets the PR's repo config run. Add `--repo-config-from=local` to use your own copy instead.
+- Changes to the file in a PR are also listed in the "changes build or runtime code" notice.
 
 ### Integration: review your own branch
 
