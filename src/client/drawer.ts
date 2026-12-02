@@ -36,6 +36,7 @@ import { Gutter } from "./gutter.js";
 import { SubmitDialog } from "./submit.js";
 import type { Ctx, Gate } from "./ctx.js";
 import { local, session } from "./storage.js";
+import { DOCK_ATTR, DOCK_CSS, markDockBars } from "./dock.js";
 
 const W_KEY = "pr-review:width";
 const C_KEY = "pr-review:collapsed";
@@ -50,10 +51,6 @@ const MIN_W = 280;
 const VT_SETTLE_MS = 120;
 const RAIL_W = 34;
 const DOCK_STYLE_ID = "pr-review-dock-style";
-/** Page-side rules (outside the shadow root) that make room for the docked panel: the page's own width shrinks, and fixed bars stop short of it. */
-const DOCK_CSS = `html[data-pr-review-dock] { padding-inline-end: var(--prr-dock-w, 0px); }
-html[data-pr-review-dock] header.header, html[data-pr-review-dock] .page > header { inset-inline-end: var(--prr-dock-w, 0px); width: auto; }`;
-
 /** Count this session once and say whether the tip should still show: not after "Got it", and not after HINT_MAX_SESSIONS sessions. */
 export function shouldShowTip(): boolean {
   try {
@@ -153,6 +150,7 @@ export class Drawer {
     onLineComment: (p, side, line, text) => this.commentOnLine(p, side, line, text),
     commentOnFile: (p) => this.commentOnFile(p),
     showOnPage: (file, hunk) => this.showChangeOnPage(file, hunk),
+    composerEl: () => this.composer?.el ?? null,
     reserve: () => Math.round(this.aside.getBoundingClientRect().width) || parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380,
     restoreFocus: (p, i) => this.panel.diffButton(p, i),
     onClose: () => this.spy.resume(),
@@ -189,7 +187,7 @@ export class Drawer {
   private helpEl?: HTMLElement;
   private prev = iconButton("up", "Previous unviewed change");
   private next = iconButton("down", "Next unviewed change");
-  /** Thin progress under the byline (the panel keeps its own, screen-reader-only, copy of the full label). */
+  /** Thin progress under the byline (the one progress bar; it holds the accessible label). */
   private hbar = h("div", "hbar");
   private hfill = h("div", "hbar-fill");
   private counter = h("span", "meta");
@@ -431,7 +429,8 @@ export class Drawer {
   private applyDock() {
     const root = document.documentElement;
     if (!this.docked || !this.alive) {
-      root.removeAttribute("data-pr-review-dock");
+      root.removeAttribute(DOCK_ATTR);
+      document.querySelectorAll("[data-pr-review-dock-bar]").forEach((e) => e.removeAttribute("data-pr-review-dock-bar"));
       root.style.removeProperty("--prr-dock-w");
       return;
     }
@@ -443,7 +442,8 @@ export class Drawer {
     }
     const w = this.collapsed ? RAIL_W : parseInt(this.aside.style.getPropertyValue("--prr-w"), 10) || 380;
     root.style.setProperty("--prr-dock-w", `${w}px`);
-    root.setAttribute("data-pr-review-dock", "");
+    root.setAttribute(DOCK_ATTR, "");
+    markDockBars(document); // a bar no known selector covers still stops short of the panel
   }
   get collapsed() {
     return this.aside.classList.contains("collapsed");
@@ -1041,10 +1041,11 @@ export class Drawer {
     const p = computeProgress(s.files);
     this.counter.textContent = `${p.viewed}/${p.total} viewed`; // the full label (progressLabel) is the tooltip and the accessible name
     this.counter.title = progressLabel(s.files);
-    this.counter.setAttribute("aria-label", progressLabel(s.files));
+    this.counter.setAttribute("aria-hidden", "true"); // the bar below carries the one accessible label
     this.hfill.style.width = `${p.total ? Math.round((p.viewed / p.total) * 100) : 0}%`;
     this.hbar.setAttribute("role", "progressbar");
-    this.hbar.setAttribute("aria-label", "Changes viewed");
+    this.hbar.setAttribute("aria-label", progressLabel(s.files));
+    this.hbar.setAttribute("aria-valuetext", progressLabel(s.files));
     this.hbar.setAttribute("aria-valuemin", "0");
     this.hbar.setAttribute("aria-valuemax", String(p.total));
     this.hbar.setAttribute("aria-valuenow", String(p.viewed));
@@ -1424,6 +1425,7 @@ export class Drawer {
 
   /** Re-highlight current page in the panel after soft navigation. */
   refresh() {
+    if (this.alive) this.applyDock(); // a view-transition swap may have replaced the site's header bar: find it again
     if (this.alive && this.state) {
       this.panel.render(this.state.files);
       this.updateCounter();

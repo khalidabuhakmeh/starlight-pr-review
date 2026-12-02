@@ -70,6 +70,23 @@ export function sidebarLabelForFolder(sidebar: readonly unknown[] | undefined, f
   return sidebar ? walk(sidebar) : undefined;
 }
 
+/**
+ * Position of `folder` in the Starlight sidebar: the index of the top-level entry that autogenerates it (itself or anywhere beneath it).
+ * Undefined when the sidebar is absent or does not mention the folder. The first match in sidebar order wins.
+ */
+export function sidebarOrderForFolder(sidebar: readonly unknown[] | undefined, folder: string): number | undefined {
+  if (!sidebar) return undefined;
+  const want = norm(folder);
+  const has = (e: unknown): boolean => {
+    if (!e || typeof e !== "object") return false;
+    const x = e as SidebarEntry;
+    if (typeof x.autogenerate?.directory === "string" && norm(x.autogenerate.directory) === want) return true;
+    return Array.isArray(x.items) && x.items.some(has);
+  };
+  const i = sidebar.findIndex(has);
+  return i < 0 ? undefined : i;
+}
+
 // ---------------------------------------------------------------- preview URL
 
 /** Fill a `previewUrl` pattern (`{pr}`, `{path}`), or call the function. */
@@ -84,6 +101,8 @@ export function previewUrlFor(spec: PrReviewAdapter["previewUrl"], ctx: PreviewU
 export interface ResolvedServerAdapter {
   /** Label of one folder (see {@link PrReviewAdapter.sectionLabel}); never throws, never empty. */
   labelFor(ctx: Omit<SectionLabelContext, "fallback" | "sidebarLabel">): Promise<string>;
+  /** Sidebar position of one folder (see {@link sidebarOrderForFolder}); undefined without a sidebar. */
+  orderFor(folder: string): number | undefined;
   casing: Readonly<Record<string, string>>;
   /** Preview URL of a page route, when the adapter defines one. */
   previewUrl(pr: number, route: string): string | undefined;
@@ -98,6 +117,7 @@ export function resolveServerAdapter(adapter: PrReviewAdapter = {}, sidebar?: re
     casing,
     theme: { ...defaultTheme, ...stripUndefined(adapter.theme ?? {}) },
     client: adapter.client,
+    orderFor: (folder) => sidebarOrderForFolder(sidebar, folder),
     async labelFor(base) {
       const fallback = prettifyFolder(base.name, casing);
       const sidebarLabel = sidebarLabelForFolder(sidebar, base.folder);

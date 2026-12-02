@@ -7,7 +7,7 @@ import { frontmatterSummary } from "./diff-view.js";
 import { renderingOf } from "./rendered.js";
 import { goToChange, goToSection, normPath, readCursor } from "./nav.js";
 import { directionBetween } from "./vt.js";
-import { bucketOf, computeProgress, progressLabel } from "./viewed-model.js";
+import { bucketOf } from "./viewed-model.js";
 import type { ViewedStore } from "./viewed.js";
 import { disposeBinaryPreview, renderBinaryPreview, renderTextDiff, type BlobPreviewDeps } from "./blob-preview.js";
 import type { Target } from "./nav.js";
@@ -93,19 +93,41 @@ export function matchesFilter(f: FileX, q: string): boolean {
   const hay = `${fileTitle(f)} ${f.url ?? ""} ${f.path} ${f.previousPath ?? ""}`.toLowerCase();
   return terms.every((t) => hay.includes(t));
 }
-/** Group in first-appearance order; files keep GitHub order inside a group. */
+/** Group in the site's sidebar order when the server sent one (section.order), else in first-appearance order; files keep GitHub order inside a group. */
 export function groupFiles<T extends FileX>(files: T[]): Array<{ key: string; label: string; files: T[] }> {
-  const m = new Map<string, { key: string; label: string; files: T[] }>();
+  const m = new Map<string, { key: string; label: string; order?: number; files: T[] }>();
   for (const f of files) {
     const s = fileSection(f);
     let g = m.get(s.key);
-    if (!g) m.set(s.key, (g = { key: s.key, label: s.label, files: [] }));
+    if (!g) m.set(s.key, (g = { key: s.key, label: s.label, order: (s as { order?: number }).order, files: [] }));
     g.files.push(f);
   }
   // top-level pages first, then the page groups in the order they appear; the files that are not pages come last
   const all = [...m.values()];
   const rank = (g: { key: string }) => (g.key === "~pages" ? 0 : g.key === "~other" ? 2 : 1);
-  return all.map((g, i) => ({ g, i })).sort((x, y) => rank(x.g) - rank(y.g) || x.i - y.i).map((x) => x.g);
+  // sidebar order next (groups the sidebar does not mention follow the ones it does); the original order breaks every tie
+  const ord = (g: { order?: number }) => g.order ?? Number.POSITIVE_INFINITY;
+  return all
+    .map((g, i) => ({ g, i }))
+    .sort((x, y) => rank(x.g) - rank(y.g) || (ord(x.g) === ord(y.g) ? 0 : ord(x.g) < ord(y.g) ? -1 : 1) || x.i - y.i)
+    .map(({ g }) => ({ key: g.key, label: g.label, files: g.files }));
+}
+
+/** One path for a rename: the directory gives way (ellipsis) while the last segment stays whole, so the text keeps both ends readable. The text content is still the full path. */
+function pathSpan(p: string): HTMLElement {
+  const trimmed = p.endsWith("/") && p.length > 1 ? p.slice(0, -1) : p;
+  const i = trimmed.lastIndexOf("/");
+  const w = el("span", "pth");
+  // the separator before the last segment stays outside the shrinking directory, so the elision reads "/ref…/migration/"
+  w.append(el("span", "pth-dir", i > 0 ? trimmed.slice(0, i) : ""));
+  if (i >= 0) w.append(el("span", "pth-sep", "/"));
+  w.append(el("span", "pth-base", trimmed.slice(i + 1) + (trimmed === p ? "" : "/")));
+  return w;
+}
+export function renameTail(from: string, to: string): HTMLElement {
+  const t = el("span", "ftail rn");
+  t.append(pathSpan(from), el("span", "pth-arrow", " → "), pathSpan(to));
+  return t;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -154,9 +176,6 @@ export class Panel {
   /** Text-patch "Show diff" rows of non-page files, by path. */
   private diffOpen = new Set<string>();
   // persistent header (kept across renders so typing in the filter keeps focus)
-  private progText = el("div", "progress-text");
-  private barFill = el("div", "bar-fill");
-  private bar = el("div", "bar-track");
   private filterInput = el("input", "filter");
   private goCurrent = el("button", "go-current", "Current page");
   private lists = el("div", "lists");
@@ -168,10 +187,6 @@ export class Panel {
     } catch {
       /* default */
     }
-    this.bar.setAttribute("role", "progressbar");
-    this.bar.setAttribute("aria-valuemin", "0");
-    this.bar.setAttribute("aria-label", "Changes viewed");
-    this.bar.append(this.barFill);
     this.filterInput.type = "search";
     this.filterInput.placeholder = "Filter files by title or path";
     this.filterInput.setAttribute("aria-label", "Filter changed files by title or path");
@@ -201,9 +216,7 @@ export class Panel {
     const head = el("div", "panel-head");
     const tools = el("div", "panel-tools");
     tools.append(this.filterInput, this.goCurrent);
-    const prog = el("div", "progress");
-    prog.append(this.progText, this.bar);
-    head.append(prog, tools);
+    head.append(tools); // progress lives once, in the drawer header
     this.root.append(head, this.lists);
   }
 
@@ -307,11 +320,6 @@ export class Panel {
     if (this.current >= 0 && !this.ui.expanded.includes(files[this.current].path) && !this.ui.expandedViewed.includes(files[this.current].path)) {
       this.ui.expanded.push(files[this.current].path);
     }
-    const prog = computeProgress(files);
-    this.progText.textContent = progressLabel(files);
-    this.bar.setAttribute("aria-valuemax", String(prog.total));
-    this.bar.setAttribute("aria-valuenow", String(prog.viewed));
-    this.barFill.style.width = `${prog.total ? Math.round((prog.viewed / prog.total) * 100) : 0}%`;
     this.goCurrent.hidden = this.current < 0;
     this.renderLists();
   }
@@ -431,13 +439,15 @@ export class Panel {
       a.rel = "noreferrer noopener";
     }
     // one line: the title, then the muted path (or "old → new" for a rename); the full text is in the tooltip
-    const renamed = f.previousUrl && f.previousUrl !== f.url ? `${f.previousUrl} → ${f.url}` : f.previousPath && !f.isPage ? `${f.previousPath} → ${f.path}` : "";
+    const pair: [string, string] | null = f.previousUrl && f.previousUrl !== f.url ? [f.previousUrl, f.url ?? ""] : f.previousPath && !f.isPage ? [f.previousPath, f.path] : null;
+    const renamed = pair ? `${pair[0]} → ${pair[1]}` : "";
     const tail = renamed || fileTail(f);
     const gone = f.disabled === "deleted" ? " Deleted: the page no longer exists; comment on GitHub." : "";
     name.title = `${fileTitle(f)}${tail ? ` · ${tail}` : ""}${gone}`.trim();
     a.title = f.isPage ? name.title : `${name.title} (opens the diff on GitHub)`;
     name.append(a);
-    if (tail) name.append(el("span", "ftail", tail));
+    if (pair) name.append(renameTail(pair[0], pair[1]));
+    else if (tail) name.append(el("span", "ftail", tail));
     const counts = el("span", "counts");
     counts.append(el("span", "add", `+${f.additions}`), document.createTextNode(" "), el("span", "del", `−${f.deletions}`));
     head.append(tw, chip, name);

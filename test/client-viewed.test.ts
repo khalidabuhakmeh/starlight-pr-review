@@ -76,14 +76,13 @@ describe("viewed model", () => {
 });
 
 describe("panel buckets", () => {
-  it("renders progress, To review, and a collapsed Viewed bucket with a count", () => {
+  it("renders To review, and a collapsed Viewed bucket with a count", () => {
     const { panel } = setup([file("a", [hunk(0, true), hunk(1)]), file("b", [hunk(0, true)])]);
-    expect(text(panel)).toContain("2 of 3 changes viewed");
+    expect(panel.root.querySelector("[role=progressbar]")).toBeNull(); // progress is shown once, in the drawer header
     expect(text(panel)).toContain("To review (1 file)");
     expect(text(panel)).toContain("Viewed (2)");
     expect(panel.root.querySelector(".bucket-toggle")!.getAttribute("aria-expanded")).toBe("false");
     expect(panel.root.querySelectorAll("li.file")).toHaveLength(1); // only a (b is in the collapsed Viewed bucket)
-    expect(panel.root.querySelector(".bar-fill")!.getAttribute("style")).toContain("67%");
   });
 
   it("checking a change moves it to Viewed; a fully viewed file leaves To review; unchecking brings it back", async () => {
@@ -95,14 +94,12 @@ describe("panel buckets", () => {
     expect(boxes()).toHaveLength(2);
     boxes()[0]!.click();
     expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [files[0]!.hunks[0]!.fingerprint], viewed: true }); // optimistic: before the response
-    expect(text(panel)).toContain("1 of 2 changes viewed");
     expect(boxes()).toHaveLength(1);
     await flush();
     expect(text(panel)).toContain("Viewed (1)");
     boxes()[0]!.click();
     await flush();
     expect(files[0]!.viewed).toBe(true);
-    expect(text(panel)).toContain("2 of 2 changes viewed");
     expect(text(panel)).toContain("Nothing left to review");
     expect(panel.root.querySelectorAll(".files")[0]!.children).toHaveLength(0);
     // open the Viewed bucket, then uncheck a change
@@ -112,7 +109,6 @@ describe("panel buckets", () => {
     panel.root.querySelector<HTMLInputElement>("li.change input.vcheck")!.click();
     await flush();
     expect(files[0]!.viewed).toBe(false);
-    expect(text(panel)).toContain("1 of 2 changes viewed");
     expect(text(panel)).toContain("To review (1 file)");
   });
 
@@ -125,7 +121,7 @@ describe("panel buckets", () => {
     expect(viewedApi).toHaveBeenCalledWith({ paths: ["a"], viewed: true });
     await flush();
     expect(files[0]!.viewed).toBe(true);
-    expect(text(panel)).toContain("2 of 3 changes viewed");
+    expect(panel.root.querySelector("[role=progressbar]")).toBeNull(); // progress is shown once, in the drawer header
     expect(panel.root.querySelectorAll("li.file")).toHaveLength(1);
   });
 
@@ -140,7 +136,6 @@ describe("panel buckets", () => {
     expect(files[0]!.hunks[0]!.viewed).toBe(false);
     expect(state.progress).toEqual({ viewed: 0, total: 1 });
     expect(errors[0]).toContain("boom");
-    expect(text(panel)).toContain("0 of 1 changes viewed");
 
     viewedApi.mockResolvedValueOnce({ files: [{ path: "a", viewed: true, githubViewed: "UNVIEWED", syncError: "GitHub is down" }], progress: { viewed: 1, total: 1 } });
     panel.root.querySelector<HTMLInputElement>(".file-check")!.click();

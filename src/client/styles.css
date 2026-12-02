@@ -139,10 +139,6 @@ input.num { width: 64px; font: inherit; color: inherit; background: var(--sl-col
 .composer .bar > .meta { white-space: normal; }
 
 /* ---- 1.17 viewed buckets ---- */
-.progress { padding: 6px 12px 4px; }
-.progress-text { font-size: 12px; font-weight: 600; }
-.bar-track { height: 4px; border-radius: 2px; background: var(--sl-color-gray-5, #8884); margin-top: 4px; overflow: hidden; }
-.bar-fill { height: 100%; background: var(--prr-accent); transition: width .2s ease; }
 .bucket-toggle { display: block; width: calc(100% - 24px); margin: 8px 12px 4px; text-align: left; font-weight: 600; }
 .meta.empty { padding: 4px 12px; }
 input.vcheck { flex: none; margin: 0 2px; width: 14px; height: 14px; accent-color: var(--prr-accent); cursor: pointer; }
@@ -165,7 +161,6 @@ li.change { display: flex; align-items: center; gap: 4px; }
 
 /* ---- file list: hierarchy and findability ---- */
 .panel-head { padding: 6px 12px 4px; display: grid; gap: 6px; }
-.panel-head .progress { padding: 0; }
 .panel-tools { display: flex; gap: 6px; }
 input.filter { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--sl-color-bg, #fff); border: 1px solid var(--sl-color-gray-5, #8886); border-radius: 6px; padding: 3px 8px; }
 button.go-current { white-space: nowrap; }
@@ -268,7 +263,7 @@ details.range, details.quote, details.preview-box { padding: 2px 0; }
 .discard-confirm[hidden] { display: none; }
 
 /* ---- header: one line for byline, DRY RUN and progress ---- */
-.bar.meta-line { flex-wrap: nowrap; min-width: 0; gap: 8px; }
+.bar.meta-line { flex-wrap: wrap; min-width: 0; gap: 0 8px; } /* at the narrowest drawer the progress count drops to a second line instead of clipping */
 .meta-line .who { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; gap: 0 8px; }
 .meta-line .who > span { min-width: 0; }
 .meta-line .badge { flex: none; white-space: nowrap; }
@@ -347,14 +342,13 @@ header.top { gap: 4px; padding: 8px 16px; }
 .seg button:first-child, .seg button:last-child { border-radius: var(--prr-radius-sm); margin: 0; }
 button.help-btn, button.dock-btn { border: 0; color: var(--prr-muted); }
 button.dock-btn { font-size: 12px; padding: 4px 8px; }
-.meta-line { color: var(--prr-muted); font-size: 12px; gap: 8px; }
-.meta-line > * + *::before { content: "·"; margin-right: 8px; color: var(--prr-muted); }
+/* no "·" separators: when the count wraps at the narrowest drawer, a line must never start with one. Spacing alone separates the byline, the badge and the count. */
+.meta-line { color: var(--prr-muted); font-size: 12px; gap: 2px 10px; }
 .meta-line .who { gap: 8px; }
 .meta-line .who > * + *::before, .meta-line .syncEl::before { content: none; }
 .meta-line .dry { flex: none; color: var(--prr-muted); }
 .meta-line .dry.mock { color: var(--prr-accent); }
 .meta-line > .meta { margin-left: 0; }
-.meta-line .badge::before { content: "·"; margin-right: 8px; }
 .hbar { height: 2px; border-radius: 1px; background: var(--prr-surface-2); overflow: hidden; }
 .hbar-fill { height: 100%; background: var(--prr-accent); transition: width .2s ease; }
 .banner.tip { display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; color: var(--prr-muted); font-size: 12px; }
@@ -362,9 +356,8 @@ button.dock-btn { font-size: 12px; padding: 4px 8px; }
 kbd { font: 11px var(--prr-mono); padding: 0 4px; border: 0; border-radius: 4px; background: var(--prr-surface-2); color: var(--prr-text); }
 .help kbd { border: 0; }
 
-/* panel head: the filter is the only boxed control; the full progress label stays for screen readers */
-.panel-head { padding: 8px 16px 0; gap: 8px; }
-.panel-head .progress { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* panel head: the filter is the only boxed control; progress lives once, in the header */
+.panel-head { padding: 8px 16px 0; gap: 8px; grid-template-columns: minmax(0, 1fr); } /* minmax: the filter row shrinks with the drawer instead of overflowing it */
 input.filter { background: var(--prr-surface-2); border: 1px solid transparent; border-radius: var(--prr-radius-sm); padding: 4px 8px; }
 input.filter:focus { border-color: var(--prr-accent); outline: none; }
 button.go-current { color: var(--prr-muted); }
@@ -557,3 +550,19 @@ li.change[data-pending] { background: color-mix(in srgb, var(--prr-accent) 12%, 
 .empty.no-pr .bar { margin-top: 8px; gap: 8px; align-items: center; }
 .switch-notice .grow { flex: 1 1 12em; }
 .switch-notice button.reload { border: 1px solid var(--prr-border-strong); }
+
+/* short viewports (<= 700px tall): give the list the room. The tip waits (the "?" help keeps every shortcut), and the progress line becomes the header's bottom edge. */
+@media (max-height: 700px) {
+  header.top { position: relative; gap: 2px; padding: 6px 12px 7px; }
+  .banner.tip { display: none; }
+  .hbar { position: absolute; inset: auto 0 0 0; height: 2px; border-radius: 0; }
+  .panel-head { padding-top: 6px; }
+}
+
+/* renames: "old → new" on its own line under the title; each path keeps its last segment whole and gives way in the middle */
+.fname:has(.ftail.rn) { flex-wrap: wrap; row-gap: 0; }
+.ftail.rn { display: flex; align-items: baseline; flex: 1 1 100%; overflow: hidden; }
+.ftail.rn .pth { display: flex; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.ftail.rn .pth-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1000 auto; } /* the directory gives way first (middle ellipsis) */
+.ftail.rn .pth-base, .ftail.rn .pth-sep, .ftail.rn .pth-arrow { flex: none; white-space: pre; } /* the last segment stays whole; only the narrowest drawer clips the end of the pair */
+.ftail.rn .pth-arrow { color: var(--prr-muted); }
