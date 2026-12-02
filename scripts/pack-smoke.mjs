@@ -138,7 +138,9 @@ async function check(manager, tarball) {
     console.log(`ok: ${seen.size} client modules -> 200`);
     await get("/"); // let Vite finish any lazy work
     if (/\/@fs[^\n]*403|403[^\n]*\/@fs|outside of Vite serving allow list/i.test(log)) fail(`/@fs 403 in server log\n${log}`);
-    const errors = log.split("\n").filter((l) => /\berror\b|\[ERROR\]|Cannot find|ERR_MODULE_NOT_FOUND/i.test(l));
+    // Without a PR or GitHub login the plugin's own gh preflight reports that gh is missing or logged out; that is expected here.
+    const expected = /\[pr-review\].*GitHub CLI/i;
+    const errors = log.split("\n").filter((l) => !expected.test(l) && /\berror\b|\[ERROR\]|Cannot find|ERR_MODULE_NOT_FOUND/i.test(l));
     if (errors.length) fail(`server log has errors:\n${errors.join("\n")}`);
     console.log("ok: server log clean");
   } finally {
