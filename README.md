@@ -139,6 +139,12 @@ Shortcuts are ignored while you type in a field, with Ctrl, Cmd or Alt held, or 
 
 Pass an `adapter` to `starlightPrReview({ adapter })` or `prReview({ adapter })`. Every hook is optional. The full types are in [`src/adapters/types.ts`](./src/adapters/types.ts) and are exported (`PrReviewAdapter`, `ClientAdapter`, `PrReviewTheme`, `SectionLabelContext`, `PreviewUrlContext`).
 
+```ts
+import type { PrReviewAdapter, ClientAdapter, PrReviewOptions, PrReviewTheme } from "starlight-pr-review";
+```
+
+The runtime exports are the default `prReview` integration and `starlightPrReview`; everything else is internal.
+
 ### Server hooks
 
 These run in your Astro config, so they can be plain data or functions.
