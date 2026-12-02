@@ -4,7 +4,7 @@ import { api, bootstrap, isMock, type ApiError } from "./api.js";
 import { button, icon, iconButton } from "./dom.js";
 import { defaultBlobApi, openImageDiff, type BlobPreviewDeps, type ImageDiffHandle } from "./blob-preview.js";
 import type { ApiFile, ApiHunk, ApiState } from "../shared/api.js";
-import { Anchor, GOTO_KEY, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, findTarget, type Target } from "./nav.js";
+import { Anchor, GOTO_KEY, findGotoTarget, goToChange, goToLine, Highlighter, normPath, readCursor, takeGoto, writeCursor, findTarget, type Target } from "./nav.js";
 import { ChangeBar } from "./changebar.js";
 import { installShortcuts, type Shortcut } from "./keys.js";
 import { targetFromElement, type GutterTarget } from "./gutter.js";
@@ -625,7 +625,10 @@ export class Drawer {
     if (!this.alive) return;
     if (!key) return this.panel.setCurrentChange(null);
     const i = key.indexOf("\u0000");
-    this.panel.setCurrentChange(key.slice(0, i), Number(key.slice(i + 1)));
+    const path = key.slice(0, i);
+    const hunkIndex = Number(key.slice(i + 1));
+    this.panel.setCurrentChange(path, hunkIndex);
+    if (!this.spy.isPinned) writeCursor(path, hunkIndex); // the reader scrolled here: this is the cursor now
     const row = this.panel.currentRow();
     if (!row) return; // its file is collapsed: only the file row stays tinted; nothing is expanded for the reader
     this.keep ??= new KeepVisible(this.bodyEl, this.aside, () => !!this.shadow.activeElement && this.aside.contains(this.shadow.activeElement));
@@ -747,7 +750,7 @@ export class Drawer {
   private step(dir: 1 | -1) {
     const s = this.state;
     if (!s) return;
-    const cursor = readCursor();
+    const cursor = this.effectiveCursor();
     const c = nextChange(s.files, cursor, dir, this.includeViewed, location.pathname);
     if (c && cursor) {
       // announce wrap-around instead of wrapping silently
@@ -768,11 +771,26 @@ export class Drawer {
     this.updateCounter();
   }
 
+  /**
+   * Where j/k step from and what v, c and d act on. After the reader scrolled by hand, that is the change the scroll-spy highlights
+   * (it is also written to the cursor, so every consumer agrees). While an explicit navigation is pinned (j/k, a row click, "Show on
+   * page") it is the navigation's target. With nothing current (nothing of this page in view) the last cursor is kept, as before:
+   * j/k continue from where the reader last was, and with no cursor on this page the block nearest the viewport centre is used.
+   */
+  private effectiveCursor(): { path: string; hunkIndex: number } | null {
+    const key = this.spy.current;
+    if (key && !this.spy.isPinned) {
+      const i = key.indexOf("\u0000");
+      return { path: key.slice(0, i), hunkIndex: Number(key.slice(i + 1)) };
+    }
+    return readCursor();
+  }
+
   /** The change the reviewer is "on": last navigated/highlighted, else the block nearest the viewport centre. */
   private currentRef(): { fileIndex: number; hunkIndex: number } | null {
     const s = this.state;
     if (!s) return null;
-    const cur = readCursor();
+    const cur = this.effectiveCursor();
     if (cur) {
       const fi = s.files.findIndex((f) => f.path === cur.path);
       const f = s.files[fi];
@@ -817,6 +835,7 @@ export class Drawer {
    * mappable) show its source diff in the drawer instead of an apology.
    */
   private onChangeNav(t: Target | null, hunk?: ApiHunk, file?: ApiFile) {
+    if (hunk && file?.url && normPath(file.url) === normPath(location.pathname)) this.spy.setCurrent(changeKey(file.path, hunk.index)); // pinned until the reader scrolls, even for a change with no block
     if (hunk && file && (!t || hunk.region === "frontmatter" || !renderedOnPage(document, file.path, hunk))) return this.openDiff(file.path, hunk.index);
     this.showTarget(t);
   }

@@ -228,6 +228,15 @@ export function takeGoto(): GotoRequest | null {
   }
 }
 
+/** Remember which change the reader is on (j/k step from it; v, c and d act on it). */
+export function writeCursor(path: string, hunkIndex: number) {
+  try {
+    sessionStorage.setItem(CURSOR_KEY, JSON.stringify({ path, hunkIndex }));
+  } catch {
+    /* optional */
+  }
+}
+
 export function readCursor(): GotoRequest | null {
   try {
     return JSON.parse(sessionStorage.getItem(CURSOR_KEY) ?? "null");
