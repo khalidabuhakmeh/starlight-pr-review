@@ -85,6 +85,26 @@ export function pickForCommit(prs, sha, branch) {
   return { ambiguous: sorted.map((p) => p.number), infos: sorted.map(infoOf) };
 }
 
+const PER_PAGE = 100;
+/** More than this many pages (of PER_PAGE) is "too many to be sure": the caller refuses to guess. */
+export const MAX_PAGES = 10;
+
+/**
+ * Every page of a list endpoint, `per_page=100`, by page loop (works with any transport; no Link headers needed).
+ * @returns {Promise<{status: number, items: any[], complete: boolean}>} status of the first page; complete=false when a later page failed or the cap was hit
+ */
+export async function listAll(rest, path) {
+  const sep = path.includes("?") ? "&" : "?";
+  const items = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const r = await rest("GET", `${path}${sep}per_page=${PER_PAGE}&page=${page}`);
+    if (r.status !== 200 || !Array.isArray(r.body)) return { status: page === 1 ? r.status : 0, items, complete: false };
+    items.push(...r.body);
+    if (r.body.length < PER_PAGE) return { status: 200, items, complete: true };
+  }
+  return { status: 200, items, complete: false };
+}
+
 const short = (s) => (s ? s.slice(0, 7) : "?");
 
 /**
@@ -137,10 +157,16 @@ export async function findPr(repo, { run, rest, cwd, env = process.env, checkout
     if (o) owners.add(o.owner);
     const open = new Map();
     for (const owner of owners) {
-      const r = await rest("GET", `/repos/${slug}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=open`);
-      if (r.status === 200 && Array.isArray(r.body)) {
-        for (const p of r.body) if (p && p.number && (!p.state || p.state === "open")) open.set(p.number, p);
-      } else if (r.status !== 200 && r.status !== 404) incomplete = true;
+      const r = await listAll(rest, `/repos/${slug}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=open`);
+      for (const p of r.items) if (p && p.number && (!p.state || p.state === "open")) open.set(p.number, p);
+      if (!r.complete) {
+        if (r.status === 200 || r.items.length) {
+          // some matches were seen but not all of them (page cap or a failed later page): whether there is a second one is unknown
+          tried.push(`open PRs with head ${owner}:${branch}: the list could not be read completely`);
+          throw new PrNotFoundError(`Could not read every open PR with head ${owner}:${branch} in ${slug} (more than ${MAX_PAGES * PER_PAGE} or a failed page), so none was picked.\n${CHOOSE}`, { branch, sha, tried, slug, candidates: [...open.keys()].sort((a, b) => a - b), incomplete: true });
+        }
+        if (r.status !== 404) incomplete = true;
+      }
     }
     if (viaGh) open.set(viaGh.number, open.get(viaGh.number) ?? null);
     if (open.size > 1) {
@@ -162,7 +188,12 @@ export async function findPr(repo, { run, rest, cwd, env = process.env, checkout
   let candidates = [];
   let candidateInfo = [];
   if (sha) {
-    const r = await rest("GET", `/repos/${slug}/commits/${sha}/pulls`);
+    const all = await listAll(rest, `/repos/${slug}/commits/${sha}/pulls`);
+    const r = { status: all.status, body: all.items };
+    if (r.status === 200 && !all.complete) {
+      tried.push(`open PRs for commit ${short(sha)}: the list could not be read completely`);
+      throw new PrNotFoundError(`Could not read every PR for commit ${short(sha)} in ${slug} (more than ${MAX_PAGES * PER_PAGE} or a failed page), so none was picked.\n${CHOOSE}`, { branch, sha, tried, slug, incomplete: true });
+    }
     if (r.status === 200) {
       const pick = pickForCommit(r.body, sha, branch);
       if (pick && "pr" in pick) {
