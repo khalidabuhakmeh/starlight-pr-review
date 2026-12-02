@@ -369,3 +369,35 @@ describe("focus containment", () => {
     expect(a.classList.contains("dm-body")).toBe(true);
   });
 });
+
+describe("the modal fits its content", () => {
+  const css = readFileSync("src/client/styles.css", "utf8");
+  const rule = (sel: string) => [...css.matchAll(new RegExp(`(?:^|\\n)${sel.replace(/[.]/g, "\\.")} \\{([^}]*)\\}`, "g"))].map((m) => m[1]).join(" ");
+  it("height is auto, between ~40vh (320px) and 86vh", () => {
+    const r = rule(".dm");
+    expect(r).toMatch(/height:\s*auto/);
+    expect(r).toMatch(/min-height:\s*min\(max\(40vh, 320px\), 86vh\)/);
+    expect(r).toMatch(/max-height:\s*86vh/);
+    expect(r).not.toMatch(/(^|[^-])height:\s*86vh/);
+  });
+  it("the diff body scrolls inside once the content is taller than the maximum", () => {
+    const r = rule(".dm-body");
+    expect(r).toMatch(/flex:\s*1 1 auto/);
+    expect(r).toMatch(/min-height:\s*0/);
+    expect(r).toMatch(/overflow:\s*auto/);
+    expect(rule(".dm")).toMatch(/flex-direction:\s*column/);
+    expect(rule(".dm")).toMatch(/overflow:\s*hidden/);
+  });
+  it("is anchored to the top, so the header and toolbar do not move when navigating between changes of different sizes", () => {
+    const r = rule(".dm-wrap");
+    expect(r).toMatch(/place-items:\s*start center/);
+    expect(r).toMatch(/padding-top:\s*7vh/);
+    expect(parseFloat(/padding-top:\s*([\d.]+)vh/.exec(r)![1]!) + 86).toBeLessThanOrEqual(100); // the tallest dialog still fits
+  });
+  it("the loading state sits in the same frame, so it has the same minimum height", async () => {
+    const { d } = await openA0();
+    const m = dm(d)!;
+    expect(m.classList.contains("dm")).toBe(true); // one element, one rule: the skeleton is inside .dm-body, not a separate smaller box
+    expect(m.querySelector(".dm-body")).not.toBeNull();
+  });
+});
