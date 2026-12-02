@@ -90,7 +90,7 @@ import prReview from ${JSON.stringify(integrationUrl)};
 const config = typeof base === "function" ? await base() : base;
 export default {
   ...config,
-  integrations: [...(config.integrations ?? []), prReview()],
+  integrations: [...(config.integrations ?? []), prReview({ yieldToSite: true })],
 };
 `;
 }

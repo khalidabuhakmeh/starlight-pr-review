@@ -78,6 +78,8 @@ interface Registration {
   /** Turns the registered instance off (used when a site registration arrives after a yielding one). */
   deactivate: () => void;
   moduleSource: () => string;
+  /** The owning integration object; the entry is stale unless it is still in the config's integration list. */
+  ref: AstroIntegration;
   toolbarAdded: boolean;
 }
 const registrations = new Map<string, Registration>();
@@ -143,11 +145,13 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         if (process.env.PR_REVIEW === "0") return;
         rootKey = fileURLToPath(config.root);
         const yielding = options.yieldToSite === true;
-        const existing = registrations.get(rootKey);
         // Other registrations are visible either through the integration list (raw integrations, either order) or
         // through the registry (instances added by Starlight's addIntegration that ran before this one).
         const self = integrationRef;
-        const listed = ((config as { integrations?: readonly { name?: string }[] }).integrations ?? []).some((i) => i && i !== self && i.name === "pr-review");
+        const all = ((config as { integrations?: readonly { name?: string }[] }).integrations ?? []) as readonly unknown[];
+        const listed = all.some((i) => i && i !== self && (i as { name?: string }).name === "pr-review");
+        let existing = registrations.get(rootKey);
+        if (existing && !all.includes(existing.ref)) existing = undefined; // left over from an earlier config load
         let takeover: Registration | undefined;
         if (existing) {
           if (yielding || !existing.yielding) {
@@ -167,6 +171,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
           yielding,
           deactivate: () => { active = false; },
           moduleSource: () => myModuleSource(),
+          ref: integrationRef,
           toolbarAdded: takeover?.toolbarAdded ?? false,
         };
         registrations.set(rootKey, entry);
@@ -237,8 +242,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         registerApi(channel, { root: server.config.root, logger: createLogger(logger, ""), contentPrefix, adapter: options.adapter, sidebar: options.sidebar });
       },
       "astro:server:done": () => {
-        if (rootKey && registrations.get(rootKey)?.moduleSource === undefined) return;
-        registrations.delete(rootKey);
+        if (rootKey) registrations.delete(rootKey);
       },
       "astro:server:start": ({ address, logger }) => {
         if (!active) return;
@@ -249,6 +253,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
       },
     },
   };
+  return integrationRef;
 }
 
 /**
