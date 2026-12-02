@@ -13,6 +13,8 @@ export interface RouteCtx {
   path: string;
   query: URLSearchParams;
   body: unknown;
+  /** Request headers (lower-cased names). Absent for in-process callers. */
+  headers?: Record<string, string | string[] | undefined>;
 }
 export interface RouteResult {
   status?: number;
@@ -169,7 +171,7 @@ export function createChannel(opts: ChannelOptions) {
     const handler = routes.get(key);
     if (!handler) return deny(res, 404, "not found");
     try {
-      const out = (await handler({ method, path, query: u.searchParams, body })) ?? {};
+      const out = (await handler({ method, path, query: u.searchParams, body, headers: req.headers })) ?? {};
       if (out.raw) {
         res.statusCode = out.status ?? 200;
         res.setHeader("content-type", out.raw.contentType);

@@ -16,6 +16,7 @@ import matter from "gray-matter";
 import { frontmatterSlug, isPagePath, sectionFolders, titleFromPath, urlForPath } from "../shared/url-map.js";
 import type { Channel, RouteCtx, RouteResult } from "./channel.js";
 import { HttpError } from "./errors.js";
+import { BINDING_HEADER } from "../shared/api.js";
 import { run } from "./exec.js";
 import { extractDraftId, GitHubClient, GitHubError, withMarker } from "./github/client.js";
 import { checkGh } from "./github/preflight.js";
@@ -222,7 +223,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     depsP ??= (opts.loadDeps ?? (() => createDefaultDeps(opts.root, log)))().catch((e) => {
       depsP = undefined; // let the next request retry
       if (e instanceof PrNotFoundError) {
-        const err = new HttpError(422, e.message, { code: "no-pr", repo: e.slug, branch: e.branch, head: e.sha, tried: e.tried, candidates: e.candidates });
+        const err = new HttpError(422, e.message, { code: "no-pr", repo: e.slug, branch: e.branch, head: e.sha, tried: e.tried, candidates: e.candidates, candidateInfo: e.candidateInfo });
         noPr = { err, at: Date.now() };
         throw err;
       }
@@ -582,6 +583,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       };
     });
     return {
+      binding: bindingOf(d),
       status: (channel.status?.() ?? { enabled: true }) as ApiState["status"],
       repo: slug,
       contentPrefix: prefix,
@@ -712,9 +714,33 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
   }
   const toStale = (x: Draft): StaleDraft => ({ draftId: x.draftId, path: x.path, line: x.endLine, commitSha: x.commitSha });
 
+  /** What a page is bound to: the PR it was loaded for. Not a secret; it only has to match the server's active PR. */
+  const bindingOf = (d: ApiDeps): string => `${d.repo.owner}/${d.repo.name}#${d.pr.number}`;
+  const reloadRequired = (pr: number | null): HttpError =>
+    new HttpError(409, pr === null ? "This review has no PR now. Reload." : `This review is now for PR #${pr}. Reload.`, { code: "reload-required", pr });
+  /** Writes: the dependency instance the request captured must still be the active one once it holds the mutex. Nothing is written otherwise. */
+  const current = async (d: ApiDeps): Promise<void> => {
+    const active = depsP ? await depsP.catch(() => undefined) : undefined;
+    if (active !== d) throw reloadRequired(active ? active.pr.number : null);
+  };
+  /** Pages send the binding they got from GET /state; routes called without `headers` (in-process callers, tests) are not bound. */
   const route = (spec: string, h: (ctx: RouteCtx) => Promise<RouteResult>) => {
     const [m, p] = spec.split(" ") as [string, string];
-    channel.route(m, p, h);
+    channel.route(m, p, async (ctx) => {
+      const headers = ctx.headers;
+      if (headers) {
+        const given = headers[BINDING_HEADER];
+        const firstLoad = spec === "GET /state" || spec === "POST /redetect";
+        if (typeof given === "string" || !firstLoad) {
+          const d = await deps();
+          if (given !== bindingOf(d)) throw reloadRequired(d.pr.number);
+        } else if (spec === "POST /redetect" && depsP && (await depsP.catch(() => undefined))) {
+          // an unbound page may only ask for detection while there is no PR (the "no PR" Retry)
+          throw reloadRequired((await deps()).pr.number);
+        }
+      }
+      return h(ctx);
+    });
   };
 
   route("GET /state", async () => ({ body: await buildState() }));
@@ -727,18 +753,38 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     return { body };
   });
 
+  // Detection is throttled: one real run at a time, and at most one per checkout fingerprint (branch + HEAD) per window.
+  // Retry and Reload both end up here; inside the window they get the answer already known, without running gh.
+  const REDETECT_WINDOW_MS = 10_000;
+  const nowMs = () => (opts.now ? opts.now().getTime() : Date.now());
+  let redetecting: Promise<RouteResult> | undefined;
+  let lastDetect: { fp: string; at: number } | undefined;
   /** Drop the PR data (and a remembered "no PR") and detect again for the checkout as it is now. Nothing is written to GitHub. */
-  route("POST /redetect", async () =>
-    exclusive(async () => {
-      if (submitting) throw new HttpError(409, "a submit is in flight; try again when it has finished");
-      const old = await depsP?.catch(() => undefined);
-      old?.drift.stop();
-      depsP = undefined;
-      noPr = undefined;
-      threadsCache = undefined;
-      return { body: await buildState() };
-    }),
-  );
+  route("POST /redetect", async () => {
+    if (redetecting) return redetecting;
+    const run_ = async (): Promise<RouteResult> => {
+      const co = await readCheckout(run, opts.root);
+      const fp = `${co.branch ?? "(detached)"}@${co.sha ?? "?"}`;
+      if (lastDetect && lastDetect.fp === fp && nowMs() - lastDetect.at < REDETECT_WINDOW_MS) return { body: await buildState() };
+      return exclusive(async () => {
+        if (submitting) throw new HttpError(409, "a submit is in flight; try again when it has finished");
+        lastDetect = { fp, at: nowMs() };
+        const old = await depsP?.catch(() => undefined);
+        old?.drift.stop();
+        depsP = undefined;
+        noPr = undefined;
+        threadsCache = undefined;
+        return { body: await buildState() };
+      });
+    };
+    const p = run_();
+    redetecting = p;
+    try {
+      return await p;
+    } finally {
+      redetecting = undefined;
+    }
+  });
 
   const rangeOf = (q: URLSearchParams) => {
     const start = int(q.get("start"), "start");
@@ -841,7 +887,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     if (left && cls.kind !== "line") {
       throw new HttpError(422, cls.reason === "spans-hunks" ? "old-side range spans more than one change; pick lines inside one change" : "old-side lines must be deleted or context lines inside one change of the diff");
     }
-    return exclusive(async () => {
+    return exclusive(async () => { await current(d);
       // 409 on drift, or when the head cached at startup is no longer the PR head; `head` is the freshly verified one
       const head = (await d.drift.assertCanCreate(d.pr.headRefOid)).prHead!;
       const kind = cls.kind === "line" ? "line" : "file";
@@ -873,7 +919,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     const id = str(b.draftId, "draftId");
     const suggestion = optStr(b.suggestion, "suggestion");
     const comment = str(b.body, "body", suggestion !== undefined);
-    return exclusive(async () => {
+    return exclusive(async () => { await current(d);
       const cur = d.store.read().drafts.find((x) => x.draftId === id);
       if (!cur) throw new HttpError(404, "unknown draft");
       if (cur.side === "LEFT" && suggestion !== undefined) throw new HttpError(422, "GitHub does not allow suggestions on removed lines"); // before any state change or GitHub call
@@ -925,7 +971,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
   route("POST /drafts/delete", async ({ body }) => {
     const d = await deps();
     const id = str((obj(body) as Partial<DeleteDraftRequest>).draftId, "draftId");
-    return exclusive(async () => {
+    return exclusive(async () => { await current(d);
       const st = d.store.read();
       const cur = st.drafts.find((x) => x.draftId === id);
       if (!cur) throw new HttpError(404, "unknown draft");
@@ -960,7 +1006,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     if (submitting) throw new HttpError(409, "a submit is already in flight");
     submitting = true;
     try {
-      return await exclusive(async () => {
+      return await exclusive(async () => { await current(d);
         // GitHub does not allow suggestions on removed lines: refuse before ANY GitHub call, whatever the draft's sync status
         // (a draft stored before the update path refused them may be marked synced and would otherwise go out untouched).
         const badLeft = d.store.read().drafts.filter((x) => x.side === "LEFT" && x.suggestion !== undefined);
@@ -1053,7 +1099,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     const threadId = str(b.threadId, "threadId");
     const text = str(b.body, "body");
     if (!text.trim()) throw new HttpError(422, "reply is empty");
-    return exclusive(async () => {
+    return exclusive(async () => { await current(d);
       const t = await threadOf(d, threadId);
       if (!t.viewerCanReply) throw new HttpError(422, "you cannot reply to this thread");
       // The pending review (if it has to be created) needs a commit: use the PR head as GitHub reports it right now. Replies are not anchored to lines, so there is no drift check.
@@ -1083,7 +1129,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     const threadId = str(b.threadId, "threadId");
     if (typeof b.resolved !== "boolean") throw new HttpError(422, "resolved must be a boolean");
     const want = b.resolved;
-    return exclusive(async () => {
+    return exclusive(async () => { await current(d);
       const t = await threadOf(d, threadId);
       if (t.isResolved === want) return { body: { threadId, isResolved: want, changed: false, ...(d.dryRun ? { dryRun: true } : {}) } satisfies ResolveResponse };
       if (want ? !t.viewerCanResolve : !t.viewerCanUnresolve) throw new HttpError(422, `you are not allowed to ${want ? "resolve" : "unresolve"} this thread`);
@@ -1123,7 +1169,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     }
     const want = b.viewed;
 
-    return exclusive(async () => {
+    return exclusive(async () => { await current(d);
       // Checked here, after the mutex is acquired and immediately before the first write: a request that queued behind a slow
       // write must not act on a head verified before the wait. Viewed is not line-anchored, so local checkout drift is
       // irrelevant, but old fingerprints stay "known" after a push, so a newer remote head than the indexed one means
@@ -1194,7 +1240,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
   /** Re-add drafts that went missing remotely (or all synced drafts when the review was deleted). Does not submit. */
   route("POST /submit/repair", async () => {
     const d = await deps();
-    return exclusive(async () => {
+    return exclusive(async () => { await current(d);
       const head = await freshHead(d); // 409 on drift, before any write
       if (d.dryRun) throw new HttpError(409, "nothing to repair in DRY_RUN: the remote pending review is not read");
       const { missing } = await findMissing(d);

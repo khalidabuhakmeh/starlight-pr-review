@@ -41,24 +41,28 @@ export interface ImageDiffOptions {
 }
 
 /** Build the API from the client's bootstrap() (client/api.ts): `defaultBlobApi(bootstrap)`. */
-export function defaultBlobApi(boot: () => Promise<{ secret: string; prefix: string }>): BlobApi {
+export function defaultBlobApi(boot: () => Promise<{ secret: string; prefix: string; binding?: string; onReloadRequired?: (status: number, details: unknown) => void }>): BlobApi {
   return {
     async blob(path, side, signal) {
-      const { secret, prefix } = await boot();
+      const { secret, prefix, binding, onReloadRequired } = await boot();
       let res: Response;
       try {
-        res = await fetch(`${prefix}/blob?${new URLSearchParams({ path, side })}`, { headers: { "x-pr-review-secret": secret }, cache: "no-store", signal });
+        res = await fetch(`${prefix}/blob?${new URLSearchParams({ path, side })}`, { headers: { "x-pr-review-secret": secret, ...(binding ? { "x-pr-review-binding": binding } : {}) }, cache: "no-store", signal });
       } catch (e) {
         throw { status: 0, error: (e as Error).message };
       }
       if (!res.ok) {
         let error = res.statusText;
+        let details: unknown;
         try {
-          error = (await res.json()).error ?? error;
+          const j = await res.json();
+          error = j.error ?? error;
+          details = j.details;
         } catch {
           /* keep statusText */
         }
-        throw { status: res.status, error };
+        onReloadRequired?.(res.status, details);
+        throw { status: res.status, error, details };
       }
       const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       if (!ALLOWED_TYPES.has(type)) throw { status: 415, error: `unexpected content type ${type || "(none)"}` };

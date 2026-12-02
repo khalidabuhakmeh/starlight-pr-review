@@ -109,6 +109,7 @@ export function mockState(syntheticCount = 123, perPage = 2): ApiState {
     githubViewed: null, hunks: [] };
   const files = [upgrade, gettingStarted, renamed, removed, nonPage, ...syntheticFiles(syntheticCount, perPage)];
   return {
+    binding: "mock/mock#1",
     status: { enabled: true, dryRun: true },
     repo: "acme/docs",
     contentPrefix: PREFIX,

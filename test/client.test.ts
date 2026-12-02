@@ -331,7 +331,8 @@ describe("detect", () => {
 
   it("PR: uses gh pr view output when available", async () => {
     const run = (async () => ({ code: 0, stderr: "", stdout: JSON.stringify({ number: 9, headRefOid: "abc", baseRefName: "main", url: "u", labels: [{ name: "x" }] }) })) as any;
-    expect(await detectPr({ owner: "o", name: "r" }, {} as any, { env: {}, run })).toMatchObject({ number: 9, labels: ["x"] });
+    const rest = vi.fn(async () => ok([]));
+    expect(await detectPr({ owner: "o", name: "r" }, { rest } as any, { env: {}, run })).toMatchObject({ number: 9, labels: ["x"] });
   });
 });
 

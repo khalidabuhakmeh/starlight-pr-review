@@ -94,7 +94,7 @@ describe("GET /blob and /state binary metadata", () => {
 
   const get = (path: string, headers?: Record<string, string>) =>
     new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
-      const r = http.request({ host: "127.0.0.1", port, path: `/__pr-review${path}`, headers: { host: `localhost:${port}`, "x-pr-review-secret": SECRET, ...headers } }, (res) => {
+      const r = http.request({ host: "127.0.0.1", port, path: `/__pr-review${path}`, headers: { host: `localhost:${port}`, "x-pr-review-secret": SECRET, "x-pr-review-binding": "o/r#1", ...headers } }, (res) => {
         const cs: Buffer[] = [];
         res.on("data", (c) => cs.push(c));
         res.on("end", () => resolve({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(cs) }));

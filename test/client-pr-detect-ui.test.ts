@@ -27,7 +27,10 @@ describe("no-PR empty state", () => {
   });
   it("detached HEAD wording and ambiguous candidates", () => {
     expect(describeCheckout(null, "c".repeat(40))).toBe("detached HEAD at ccccccc");
-    expect(renderNoPr({ ...details, branch: null, candidates: [8, 9] }, async () => {}).textContent).toContain("#8, #9");
+    const t = renderNoPr({ ...details, branch: null, candidates: [8, 9], candidateInfo: [{ number: 8, title: "A", base: "main", headRepo: "o/r" }, { number: 9, title: "B", base: "dev", headRepo: null }] }, async () => {}).textContent!;
+    expect(t).toContain("#8 A (base main, from o/r)");
+    expect(t).toContain("#9 B (base dev)");
+    expect(t).toContain("PR_REVIEW_PR=<number>");
   });
   it("Retry runs detection once per click, and is disabled while it runs", async () => {
     let release!: () => void;

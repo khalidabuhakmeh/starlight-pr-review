@@ -20,7 +20,7 @@ import { setContentPrefix } from "./ctx.js";
 import { clearSourceOnly, hunkRendering, recordSourceOnly, renderedOnPage, revealAncestors, sourceOnlyIdentity } from "./rendered.js";
 import { actorLabel } from "./avatar.js";
 import { noPrDetails, renderNoPr, renderSwitchNotice, switchNoticeText } from "./pr-detect-ui.js";
-import type { CheckoutStatus } from "../shared/api.js";
+import type { CheckoutStatus, NoPrDetails } from "../shared/api.js";
 import { ThreadBubbles } from "./bubbles.js";
 import { ThreadStore } from "./threads.js";
 import { ThreadsPanel } from "./threads-panel.js";
@@ -100,10 +100,13 @@ export class Drawer {
   readonly headerEl = h("header", "top");
   readonly highlighter = new Highlighter(this.layer, () => this.visibleRight());
   state?: ApiState;
+  /** Set when the server answered 409 reload-required: the PR number it is on now (null = none). Every write stays off until a reload. */
+  private reloadFor?: number | null;
   /** True once /state has been revalidated against the server (always true in mock mode). Cached renders are read-only. */
   private fresh = isMock();
   /** Why writes are off right now, or null. */
   private writeBlock(): string | null {
+    if (this.reloadFor !== undefined) return "This review is now for another PR. Reload the page.";
     const s = this.state;
     if (!s) return "Review data is still loading.";
     if (!this.fresh) return "Syncing with the dev server… writes are off until it answers.";
@@ -354,6 +357,11 @@ export class Drawer {
     this.setCollapsed(pref === "1" || (pref === null && innerWidth < 1200), false);
     this.setDocked(this.docked, false);
     this.wire(resize);
+    api.onReloadRequired?.((pr) => {
+      if (!this.alive || this.reloadFor === pr) return;
+      this.reloadFor = pr;
+      this.stateChanged();
+    });
     this.renderHeader();
     if (sessionStorage.getItem(GOTO_KEY)) this.setBusy("nav", true); // a change navigation is landing on this page
     this.setBusy("state", !isMock());
@@ -533,6 +541,7 @@ export class Drawer {
   destroy() {
     if (!this.alive) return;
     this.alive = false;
+    api.onReloadRequired?.(() => {});
     clearInterval(this.checkoutTimer);
     document.removeEventListener("visibilitychange", this.pollCheckout);
     document.removeEventListener("keydown", this.onKey);
@@ -1137,6 +1146,19 @@ export class Drawer {
       );
       this.headerEl.append(b);
     }
+    if (this.reloadFor !== undefined) {
+      const b = h("div", "banner err stale");
+      b.setAttribute("role", "alert");
+      const msg = h("span", "grow", this.reloadFor === null ? "This review is no longer for an open PR. Reload." : `This review is now for PR #${this.reloadFor} — Reload.`);
+      const btn = h("button", "reload", "Reload");
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        clearPerPrState();
+        location.reload();
+      });
+      b.append(msg, btn);
+      this.headerEl.append(b);
+    }
     const notice = switchNoticeText(this.checkout, this.drafts.list().length);
     if (notice) this.headerEl.append(renderSwitchNotice(notice, () => this.switchToCurrent()));
     if (this.tipOn && !localStorage.getItem(HINT_KEY)) {
@@ -1296,7 +1318,7 @@ export class Drawer {
           this.bar.hide();
         } else ({ state, changed } = reconcile(this.state, fresh));
       }
-      this.panel.root.querySelector(".empty.no-pr")?.remove(); // a PR was found after the "no PR" empty state
+      this.showNoPr(null); // a PR was found after the "no PR" empty state
       const moved = this.noteHead(state);
       this.state = state;
       setContentPrefix(state.contentPrefix);
@@ -1328,12 +1350,26 @@ export class Drawer {
         this.state = undefined;
         this.fresh = false;
         this.renderHeader();
-        this.panel.root.replaceChildren(renderNoPr(none, () => this.retryDetect()));
+        this.showNoPr(none);
         return;
       }
       const er = e as ApiError;
       this.renderHeader(`Review API error${er.status ? ` (${er.status})` : ""}: ${er.error ?? String(e)}`);
     }
+  }
+
+  private noPrEl?: HTMLElement;
+  /**
+   * Show the "no PR" empty state next to the panel, or (null) remove it. The panel's own children (its header and list container)
+   * are never touched: they are built once and every later render fills them.
+   */
+  private showNoPr(d: NoPrDetails | null) {
+    this.noPrEl?.remove();
+    this.noPrEl = undefined;
+    this.panel.root.hidden = d !== null;
+    if (!d) return;
+    this.noPrEl = renderNoPr(d, () => this.retryDetect());
+    this.bodyEl.prepend(this.noPrEl);
   }
 
   /** Empty state's Retry: detect again (on demand only), then load as usual. A new "no PR" answer re-renders the empty state. */
@@ -1343,7 +1379,7 @@ export class Drawer {
     } catch (e) {
       if (!this.alive) return;
       const none = noPrDetails(e);
-      if (none) this.panel.root.replaceChildren(renderNoPr(none, () => this.retryDetect()));
+      if (none) this.showNoPr(none);
       else this.flash(`Could not look for a PR: ${(e as ApiError).error ?? String(e)}`, "err");
       return;
     }

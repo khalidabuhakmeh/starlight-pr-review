@@ -55,7 +55,7 @@ describe("detectPr order", () => {
   it("2. current branch via gh pr view, reported with the reason", async () => {
     const s = setup({ branch: "feature/x", ghPrView: ghView(12, "feature/x") });
     expect(await s.detect()).toMatchObject({ via: "branch-gh", reason: "open PR for branch feature/x", meta: { number: 12 } });
-    expect(s.urls).toEqual([]); // no REST needed
+    expect(s.urls).toEqual(["/repos/o/r/pulls?head=o%3Afeature%2Fx&state=open"]); // the list is read too, to rule out a second open PR
   });
   it("2b. gh says the branch's PR is merged: not used; REST by branch is asked next", async () => {
     const s = setup({ branch: "feature/x", ghPrView: ghView(5, "feature/x", "MERGED"), rest: { "/repos/o/r/pulls?head=o%3Afeature%2Fx&state=open": [pull(6, "feature/x", A)] } });
@@ -105,6 +105,47 @@ describe("detectPr order", () => {
   it("detectPr still returns plain PR metadata", async () => {
     const s = setup({ branch: "f", ghPrView: ghView(1, "f") });
     expect((await detectPr(repo, s.transport, { env: {}, run: s.run })).number).toBe(1);
+  });
+});
+
+describe("several open PRs for one head branch are never guessed between", () => {
+  const list = [{ ...pull(21, "feature/x", A), title: "First", base: { ref: "main" }, head: { sha: A, ref: "feature/x", repo: { full_name: "o/r" } } }, { ...pull(22, "feature/x", A), title: "Second", base: { ref: "release" }, head: { sha: A, ref: "feature/x", repo: { full_name: "o/r" } } }];
+  const url = "/repos/o/r/pulls?head=o%3Afeature%2Fx&state=open";
+  it("REST lists two: fails with number, title, base and head repo, and how to choose", async () => {
+    const s = setup({ branch: "feature/x", rest: { [url]: list } });
+    const e = await s.detect().catch((x) => x);
+    expect(e).toBeInstanceOf(PrNotFoundError);
+    expect(e.candidates).toEqual([21, 22]);
+    expect(e.candidateInfo).toEqual([{ number: 21, title: "First", base: "main", headRepo: "o/r" }, { number: 22, title: "Second", base: "release", headRepo: "o/r" }]);
+    expect(e.message).toContain('#21 "First" (base main, from o/r)');
+    expect(e.message).toContain('#22 "Second" (base release, from o/r)');
+    expect(e.message).toContain("PR_REVIEW_PR=<number>");
+    expect(e.message).toContain("npx starlight-pr-review <number>");
+  });
+  it("gh names one PR but the list has another: still ambiguous", async () => {
+    const s = setup({ branch: "feature/x", ghPrView: ghView(21, "feature/x"), rest: { [url]: list } });
+    expect((await s.detect().catch((x) => x)).candidates).toEqual([21, 22]);
+  });
+  it("gh names a PR the list does not contain, next to another open one: ambiguous", async () => {
+    const s = setup({ branch: "feature/x", ghPrView: ghView(40, "feature/x"), rest: { [url]: [list[0]] } });
+    expect((await s.detect().catch((x) => x)).candidates).toEqual([21, 40]);
+  });
+  it("gh and the list agree on one PR: that PR", async () => {
+    const s = setup({ branch: "feature/x", ghPrView: ghView(21, "feature/x"), rest: { [url]: [list[0]] } });
+    expect(await s.detect()).toMatchObject({ via: "branch-gh", meta: { number: 21 } });
+  });
+  it("the same PR found under both owners is one candidate, not two", async () => {
+    const s = setup({ branch: "feature/x", origin: "git@github.com:me/r.git", rest: { [url]: [list[0]], "/repos/o/r/pulls?head=me%3Afeature%2Fx&state=open": [list[0]] } });
+    expect((await s.detect()).meta.number).toBe(21);
+  });
+  it("different PRs under the two owners are ambiguous", async () => {
+    const s = setup({ branch: "feature/x", origin: "git@github.com:me/r.git", rest: { [url]: [list[0]], "/repos/o/r/pulls?head=me%3Afeature%2Fx&state=open": [list[1]] } });
+    expect((await s.detect().catch((x) => x)).candidates).toEqual([21, 22]);
+  });
+  it("ambiguity stops the search: the commit lookup is not used to pick one", async () => {
+    const s = setup({ branch: "feature/x", rest: { [url]: list, [`/repos/o/r/commits/${A}/pulls`]: [list[0]] } });
+    await s.detect().catch(() => undefined);
+    expect(s.urls.some((u) => u.includes("/commits/"))).toBe(false);
   });
 });
 

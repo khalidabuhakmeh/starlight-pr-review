@@ -28,13 +28,13 @@ export interface HunkDiffOptions {
 }
 
 /** Build the API from the client's bootstrap() (client/api.ts): `defaultDiffApi(bootstrap)`. */
-export function defaultDiffApi(boot: () => Promise<{ secret: string; prefix: string }>): DiffApi {
+export function defaultDiffApi(boot: () => Promise<{ secret: string; prefix: string; binding?: string; onReloadRequired?: (status: number, details: unknown) => void }>): DiffApi {
   return {
     async diff(path, signal) {
-      const { secret, prefix } = await boot();
+      const { secret, prefix, binding, onReloadRequired } = await boot();
       let res: Response;
       try {
-        res = await fetch(`${prefix}/diff?${new URLSearchParams({ path })}`, { headers: { "x-pr-review-secret": secret }, cache: "no-store", signal });
+        res = await fetch(`${prefix}/diff?${new URLSearchParams({ path })}`, { headers: { "x-pr-review-secret": secret, ...(binding ? { "x-pr-review-binding": binding } : {}) }, cache: "no-store", signal });
       } catch (e) {
         throw { status: 0, error: (e as Error).message };
       }
@@ -44,7 +44,10 @@ export function defaultDiffApi(boot: () => Promise<{ secret: string; prefix: str
       } catch {
         body = undefined;
       }
-      if (!res.ok) throw { status: res.status, error: body?.error ?? res.statusText, details: body?.details };
+      if (!res.ok) {
+        onReloadRequired?.(res.status, body?.details);
+        throw { status: res.status, error: body?.error ?? res.statusText, details: body?.details };
+      }
       return body as DiffResponse;
     },
   };

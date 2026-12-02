@@ -101,7 +101,19 @@ export interface ViewedProgress {
   total: number;
 }
 
+/** Header a page sends with every API request: the `binding` it got from GET /state. A request bound to another PR is answered with 409 { code: "reload-required", pr }. */
+export const BINDING_HEADER = "x-pr-review-binding";
+
+/** `details` of the 409 for a request bound to a PR that is no longer the active one. */
+export interface ReloadRequiredDetails {
+  code: "reload-required";
+  /** The PR the server is on now; null when the checkout has no PR. */
+  pr: number | null;
+}
+
 export interface ApiState {
+  /** The PR this data is for ("owner/name#n"). The page keeps it and sends it back in BINDING_HEADER. */
+  binding: string;
   status: ChannelStatus;
   /** "owner/name" of the repo the PR lives in. */
   repo: string;
@@ -132,6 +144,8 @@ export interface NoPrDetails {
   /** What was tried, in order. */
   tried: string[];
   candidates: number[];
+  /** Several open PRs matched and none was picked: what each is, so the reviewer can choose. */
+  candidateInfo?: Array<{ number: number; title: string; base: string; headRepo: string | null }>;
 }
 
 /** GET /checkout: where the reviewer's checkout is now, compared with the PR being reviewed. */

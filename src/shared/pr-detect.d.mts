@@ -14,10 +14,11 @@ export class PrNotFoundError extends Error {
   tried: string[];
   slug: string;
   candidates: number[];
+  candidateInfo: Array<{ number: number; title: string; base: string; headRepo: string | null }>;
   incomplete: boolean;
-  constructor(message: string, info: { branch: string | null; sha: string | null; tried: string[]; slug: string; candidates?: number[]; incomplete?: boolean });
+  constructor(message: string, info: { branch: string | null; sha: string | null; tried: string[]; slug: string; candidates?: number[]; candidateInfo?: Array<{ number: number; title: string; base: string; headRepo: string | null }>; incomplete?: boolean });
 }
 export function readCheckout(run: RunLike, cwd?: string): Promise<Checkout>;
-export function pickForCommit(prs: unknown, sha: string, branch: string | null): { pr: any } | { ambiguous: number[] } | null;
+export function pickForCommit(prs: unknown, sha: string, branch: string | null): { pr: any } | { ambiguous: number[]; infos: Array<{ number: number; title: string; base: string; headRepo: string | null }> } | null;
 export interface FoundPr { meta: PrMeta; via: "env" | "branch-gh" | "branch-rest" | "commit"; reason: string; branch: string | null; sha: string | null }
 export function findPr(repo: RepoRef, deps: { run: RunLike; rest: RestLike; cwd?: string; env?: NodeJS.ProcessEnv; checkout?: Checkout }): Promise<FoundPr>;

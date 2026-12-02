@@ -16,8 +16,12 @@ export function parseRemoteUrl(url) {
   return m ? { owner: m[1], name: m[2] } : null;
 }
 
+const infoOf = (p) => ({ number: p.number, title: String(p.title ?? ""), base: p.base?.ref ?? "?", headRepo: p.head?.repo?.full_name ?? null });
+const describeInfo = (c) => `#${c.number}${c.title ? ` "${c.title}"` : ""} (base ${c.base}${c.headRepo ? `, from ${c.headRepo}` : ""})`;
+const CHOOSE = "Choose one: set PR_REVIEW_PR=<number>, or run the CLI with a number (npx starlight-pr-review <number>).";
+
 export class PrNotFoundError extends Error {
-  /** @param {string} message @param {{branch: string|null, sha: string|null, tried: string[], slug: string, candidates?: number[], incomplete?: boolean}} info */
+  /** @param {string} message @param {{branch: string|null, sha: string|null, tried: string[], slug: string, candidates?: number[], candidateInfo?: Array<{number: number, title: string, base: string, headRepo: string|null}>, incomplete?: boolean}} info */
   constructor(message, info) {
     super(message);
     this.name = "PrNotFoundError";
@@ -27,6 +31,7 @@ export class PrNotFoundError extends Error {
     this.tried = info.tried;
     this.slug = info.slug;
     this.candidates = info.candidates ?? [];
+    this.candidateInfo = info.candidateInfo ?? [];
     /** A lookup failed for a reason other than "not found" (rate limit, network): the answer may be wrong, retry later. */
     this.incomplete = info.incomplete === true;
   }
@@ -76,7 +81,8 @@ export function pickForCommit(prs, sha, branch) {
   if (pool.length === 1) return { pr: pool[0] };
   const byRef = branch ? pool.filter((p) => p.head.ref === branch) : [];
   if (byRef.length === 1) return { pr: byRef[0] };
-  return { ambiguous: pool.map((p) => p.number).sort((a, b) => a - b) };
+  const sorted = [...pool].sort((a, b) => a.number - b.number);
+  return { ambiguous: sorted.map((p) => p.number), infos: sorted.map(infoOf) };
 }
 
 const short = (s) => (s ? s.slice(0, 7) : "?");
@@ -111,35 +117,50 @@ export async function findPr(repo, { run, rest, cwd, env = process.env, checkout
   if (branch) {
     const gh = await run("gh", ["pr", "view", "--repo", slug, "--json", GH_FIELDS], { cwd });
     let note = `gh pr view for branch ${branch}: no PR`;
+    let viaGh = null;
     if (gh.code === 0) {
       try {
         const j = JSON.parse(gh.stdout);
         const m = fromGh(j);
         if (m.number && m.headRefOid) {
-          if (!j.state || j.state === "OPEN") return { meta: m, via: "branch-gh", reason: `open PR for branch ${branch}`, branch, sha };
-          note = `gh pr view for branch ${branch}: #${m.number} is ${String(j.state).toLowerCase()}, not open`;
+          if (!j.state || j.state === "OPEN") viaGh = m;
+          else note = `gh pr view for branch ${branch}: #${m.number} is ${String(j.state).toLowerCase()}, not open`;
         }
       } catch { /* treat as none */ }
     }
-    tried.push(note);
+    tried.push(viaGh ? `gh pr view for branch ${branch}: #${viaGh.number}` : note);
 
+    // `gh pr view` names one PR even when several are open for the branch (e.g. against different bases), so the list is always read.
     const owners = new Set([repo.owner]);
     const origin = await run("git", ["remote", "get-url", "origin"], { cwd });
     const o = origin.code === 0 ? parseRemoteUrl(origin.stdout) : null;
     if (o) owners.add(o.owner);
+    const open = new Map();
     for (const owner of owners) {
       const r = await rest("GET", `/repos/${slug}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=open`);
-      if (r.status === 200 && Array.isArray(r.body) && r.body.length) {
-        return { meta: fromRest(r.body[0]), via: "branch-rest", reason: `open PR for branch ${branch}`, branch, sha };
-      }
-      if (r.status !== 200 && r.status !== 404) incomplete = true;
+      if (r.status === 200 && Array.isArray(r.body)) {
+        for (const p of r.body) if (p && p.number && (!p.state || p.state === "open")) open.set(p.number, p);
+      } else if (r.status !== 200 && r.status !== 404) incomplete = true;
     }
+    if (viaGh) open.set(viaGh.number, open.get(viaGh.number) ?? null);
+    if (open.size > 1) {
+      const pulls = [...open.values()].filter(Boolean);
+      const infos = pulls.map(infoOf).sort((a, b) => a.number - b.number);
+      if (infos.length < open.size) infos.push(...[...open.keys()].filter((n) => !pulls.some((p) => p.number === n)).map((n) => ({ number: n, title: "", base: "?", headRepo: null })));
+      infos.sort((a, b) => a.number - b.number);
+      tried.push(`open PRs with head ${[...owners].map((x) => `${x}:${branch}`).join(" or ")}: ${infos.length}`);
+      const msg = `Several open PRs have branch ${branch} as their head in ${slug}, so none was picked:\n${infos.map((c) => `  - ${describeInfo(c)}`).join("\n")}\n${CHOOSE}`;
+      throw new PrNotFoundError(msg, { branch, sha, tried, slug, candidates: infos.map((c) => c.number), candidateInfo: infos, incomplete });
+    }
+    if (viaGh) return { meta: viaGh, via: "branch-gh", reason: `open PR for branch ${branch}`, branch, sha };
+    if (open.size === 1) return { meta: fromRest([...open.values()][0]), via: "branch-rest", reason: `open PR for branch ${branch}`, branch, sha };
     tried.push(`open PRs with head ${[...owners].map((x) => `${x}:${branch}`).join(" or ")}: none`);
   } else {
     tried.push("branch lookup skipped: detached HEAD");
   }
 
   let candidates = [];
+  let candidateInfo = [];
   if (sha) {
     const r = await rest("GET", `/repos/${slug}/commits/${sha}/pulls`);
     if (r.status === 200) {
@@ -156,6 +177,7 @@ export async function findPr(repo, { run, rest, cwd, env = process.env, checkout
       }
       if (pick) {
         candidates = pick.ambiguous;
+        candidateInfo = pick.infos;
         tried.push(`open PRs for commit ${short(sha)}: several (${candidates.map((n) => `#${n}`).join(", ")}) and none matches the branch`);
       } else tried.push(`open PRs for commit ${short(sha)}: none`);
     } else {
@@ -168,5 +190,5 @@ export async function findPr(repo, { run, rest, cwd, env = process.env, checkout
   const msg = `No open PR found for ${where} in ${slug}.\nTried:\n${tried.map((t) => `  - ${t}`).join("\n")}\n` +
     `Choose a PR: set PR_REVIEW_PR=<number>, or run the CLI with a number (npx starlight-pr-review <number>). ` +
     `Or push the branch and open a PR for it.`;
-  throw new PrNotFoundError(msg, { branch, sha, tried, slug, candidates, incomplete });
+  throw new PrNotFoundError(msg, { branch, sha, tried, slug, candidates, candidateInfo, incomplete });
 }

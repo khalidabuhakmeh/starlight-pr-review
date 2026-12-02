@@ -23,7 +23,14 @@ export function renderNoPr(d: NoPrDetails, onRetry: () => Promise<void>): HTMLEl
   root.setAttribute("aria-label", "No pull request found");
   root.append(h("h2", "empty-title", "No pull request found for this checkout"));
   root.append(h("p", "empty-where", `${d.repo}: you are on ${describeCheckout(d.branch, d.head)}.`));
-  if (d.candidates.length) root.append(h("p", "empty-why", `Several open PRs contain this commit (${d.candidates.map((n) => `#${n}`).join(", ")}) and none has this branch as its head, so none was picked.`));
+  if (d.candidates.length) {
+    root.append(h("p", "empty-why", "Several open PRs match and none was picked. Choose one with PR_REVIEW_PR=<number> or the CLI:"));
+    const list = h("ul", "empty-candidates");
+    for (const c of d.candidateInfo?.length ? d.candidateInfo : d.candidates.map((number) => ({ number, title: "", base: "?", headRepo: null }))) {
+      list.append(h("li", undefined, `#${c.number}${c.title ? ` ${c.title}` : ""} (base ${c.base}${c.headRepo ? `, from ${c.headRepo}` : ""})`));
+    }
+    root.append(list);
+  }
   const tried = h("ul", "empty-tried");
   for (const t of d.tried) tried.append(h("li", undefined, t));
   root.append(h("p", "empty-label", "What was tried"), tried);

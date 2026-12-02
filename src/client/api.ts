@@ -1,6 +1,7 @@
 /** Typed client for the review API (shared/api.ts). Falls back to in-memory mock data (see mock-state.ts). */
 import {
   API,
+  BINDING_HEADER,
   type ApiState,
   type CheckoutStatus,
   type ClassifyResponse,
@@ -32,7 +33,31 @@ export interface ApiError {
 interface Boot {
   secret: string;
   prefix: string;
+  /** The PR this page was loaded for (from its first GET /state). Sent with every request; never replaced during the page's life. */
+  binding?: string;
+  /** Call with every error response (status, details): a 409 reload-required (another PR is active now) reaches the drawer. */
+  onReloadRequired?: (status: number, details: unknown) => void;
 }
+
+let binding: string | undefined;
+let reloadHandler: ((pr: number | null) => void) | undefined;
+/** The drawer shows "This review is now for PR #Y. Reload" from here. */
+const setReloadHandler = (f: (pr: number | null) => void) => {
+  reloadHandler = f;
+};
+const noteReload = (status: number, details: unknown) => {
+  const d = details as { code?: string; pr?: number | null } | undefined;
+  if (status === 409 && d?.code === "reload-required") reloadHandler?.(typeof d.pr === "number" ? d.pr : null);
+};
+/** Test hook: forget the binding (a fresh page load starts unbound). */
+export const resetBinding = () => {
+  binding = undefined;
+};
+/** First state of this page binds it; later states (e.g. after a Retry) never rebind a bound page. */
+const bind = (s: ApiState): ApiState => {
+  if (binding === undefined && typeof s.binding === "string") binding = s.binding;
+  return s;
+};
 const prefixOf = (): string => (window as any).__PR_REVIEW__?.prefix ?? "/__pr-review";
 
 let bootP: Promise<Boot> | undefined;
@@ -40,7 +65,11 @@ let bootP: Promise<Boot> | undefined;
  * The secret is not in the page source: it comes from GET <prefix>/bootstrap (same-origin only, loopback only) and is
  * kept in memory. A failure (403 under --host, 404 when the API is absent) is not cached, so a later call retries.
  */
-export function bootstrap(): Promise<Boot> {
+export async function bootstrap(): Promise<Boot> {
+  const b = await rawBootstrap();
+  return { ...b, binding, onReloadRequired: noteReload };
+}
+function rawBootstrap(): Promise<Boot> {
   bootP ??= (async (): Promise<Boot> => {
     const prefix = prefixOf();
     let res: Response;
@@ -73,15 +102,23 @@ export const useMock = () => {
   mock = true;
 };
 
+/** Requests other than the first state wait for it (when it is in flight), so they carry the page's binding. */
+let stateP: Promise<unknown> | undefined;
+async function stateSettled(endpoint: string): Promise<void> {
+  if (endpoint === API.state || endpoint === API.redetect || binding !== undefined || !stateP) return;
+  await stateP.catch(() => undefined);
+}
+
 async function call<T>(endpoint: string, query?: Record<string, string | number>, body?: unknown): Promise<T> {
   const [method, path] = endpoint.split(" ");
+  await stateSettled(endpoint);
   const { secret, prefix } = await bootstrap();
   const qs = query ? "?" + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])) : "";
   let res: Response;
   try {
     res = await fetch(prefix + path + qs, {
       method,
-      headers: { "x-pr-review-secret": secret, ...(method === "POST" ? { "content-type": "application/json" } : {}) },
+      headers: { "x-pr-review-secret": secret, ...(binding ? { [BINDING_HEADER]: binding } : {}), ...(method === "POST" ? { "content-type": "application/json" } : {}) },
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
     });
   } catch (e) {
@@ -94,7 +131,10 @@ async function call<T>(endpoint: string, query?: Record<string, string | number>
   } catch {
     json = { error: text.slice(0, 200) };
   }
-  if (!res.ok) throw { status: res.status, error: json.error ?? res.statusText, details: json.details } satisfies ApiError;
+  if (!res.ok) {
+    noteReload(res.status, json.details);
+    throw { status: res.status, error: json.error ?? res.statusText, details: json.details } satisfies ApiError;
+  }
   return json as T;
 }
 
@@ -105,6 +145,8 @@ const unsupported = (what: string): never => {
 };
 
 export const api = {
+  /** The drawer registers here to hear about a 409 reload-required. */
+  onReloadRequired: setReloadHandler,
   async status(): Promise<ChannelStatus> {
     if (isMock()) return { enabled: true, dryRun: true };
     try {
@@ -128,7 +170,7 @@ export const api = {
   async state(): Promise<ApiState> {
     if (isMock()) return m();
     try {
-      return await call<ApiState>(API.state);
+      return bind(await (stateP = call<ApiState>(API.state)));
     } catch (e) {
       if ((e as ApiError).status === 404) {
         useMock();
@@ -139,7 +181,7 @@ export const api = {
   },
   checkout: (): Promise<CheckoutStatus | null> => (isMock() ? Promise.resolve(null) : call<CheckoutStatus>(API.checkout)),
   /** Re-runs PR detection on the server for the current checkout. Throws the 422 no-pr error when there is still no PR. */
-  redetect: (): Promise<ApiState> => (isMock() ? Promise.resolve(m()) : call<ApiState>(API.redetect, undefined, {})),
+  redetect: (): Promise<ApiState> => (isMock() ? Promise.resolve(m()) : call<ApiState>(API.redetect, undefined, {}).then(bind)),
   classify: (path: string, start: number, end: number, side?: "LEFT") => (isMock() ? unsupported("classify") : call<ClassifyResponse>(API.classify, { path, start, end, ...(side ? { side } : {}) })),
   source: (path: string, start: number, end: number) => (isMock() ? unsupported("source") : call<SourceResponse>(API.source, { path, start, end })),
   enclosing: (path: string, line: number) => (isMock() ? unsupported("enclosing") : call<EnclosingResponse>(API.enclosing, { path, line })),
