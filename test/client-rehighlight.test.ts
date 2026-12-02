@@ -54,10 +54,7 @@ const HTML = `<main><p id="b0" data-pr-src="${P}" data-pr-lines="5-6">zero</p><p
   <starlight-tabs><ul role="tablist"><li><a role="tab" id="t1">One</a></li><li><a role="tab" id="t2">Two</a></li></ul>
    <div role="tabpanel" aria-labelledby="t1"><p>shown</p></div><div role="tabpanel" aria-labelledby="t2" hidden><p id="b3" data-pr-src="${P}" data-pr-lines="35-36">in tab two</p></div></starlight-tabs></main>`;
 
-const flush = async () => {
-  if (vi.isFakeTimers()) return void (await vi.advanceTimersByTimeAsync(20));
-  for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
-};
+const flush = async () => void (await vi.advanceTimersByTimeAsync(20)); // fake timers throughout: no real sleeps
 let drawer: InstanceType<typeof Drawer> | undefined;
 const mount = async (s = state(), html = HTML) => {
   history.replaceState(null, "", "/x/page/");
@@ -71,6 +68,9 @@ const mount = async (s = state(), html = HTML) => {
   return drawer;
 };
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  MockIO.all = [];
+  vi.stubGlobal("IntersectionObserver", MockIO);
   sessionStorage.clear();
   localStorage.clear();
   clearSourceOnly();
@@ -80,6 +80,9 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => setTimeout(() => f(0), 0));
   Element.prototype.scrollIntoView = vi.fn();
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+    return (this.closest("[hidden]") ? [] : [{}]) as unknown as DOMRectList; // jsdom has no layout: visible blocks have a box
+  });
 });
 afterEach(() => {
   drawer?.destroy();
@@ -88,6 +91,19 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+class MockIO {
+  static all: MockIO[] = [];
+  els = new Set<Element>();
+  constructor(public cb: (es: IntersectionObserverEntry[]) => void, public opts: IntersectionObserverInit = {}) { MockIO.all.push(this); }
+  observe(e: Element) { this.els.add(e); }
+  unobserve(e: Element) { this.els.delete(e); }
+  disconnect() { this.els.clear(); }
+}
+/** the scroll-spy's anchor-line observer (three per build: line, band, visibility): report a block crossing the anchor line */
+const crosses = (el: Element, on: boolean) => {
+  const line = MockIO.all.filter((o) => o.els.size).slice(-3)[0]!;
+  line.cb([{ target: el, isIntersecting: on, intersectionRatio: on ? 1 : 0, boundingClientRect: { top: 100, height: 100 } } as unknown as IntersectionObserverEntry]);
+};
 const key = (k: string, init: KeyboardEventInit = {}) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, composed: true, ...init }));
 const boxes = (d: { shadow: ShadowRoot }) => d.shadow.querySelectorAll(".layer .hl");
 const rowsOf = (d: { shadow: ShadowRoot }) => [...d.shadow.querySelectorAll<HTMLElement>("li.change")];
@@ -99,7 +115,6 @@ const banner = (d: { shadow: ShadowRoot }) => d.shadow.querySelector("header .ba
 
 describe("h on the current change", () => {
   it("replays the highlight after it faded, without touching the current change, the cursor, history, viewed state or focus", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const d = await mount();
     await vi.advanceTimersByTimeAsync(10);
     await pick(d, 1);
@@ -138,7 +153,6 @@ describe("h on the current change", () => {
   });
 
   it("pressing it twice quickly (mid-fade included) leaves exactly one highlight and one running timer set", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const d = await mount();
     await vi.advanceTimersByTimeAsync(10);
     await pick(d, 1);
@@ -216,7 +230,6 @@ describe("h on the current change", () => {
   });
 
   it("works after destroy and a fresh mount, with nothing left behind", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const d1 = await mount();
     await vi.advanceTimersByTimeAsync(10);
     await pick(d1, 0);
@@ -235,6 +248,82 @@ describe("h on the current change", () => {
     d2.destroy();
     drawer = undefined;
     await vi.advanceTimersByTimeAsync(10000); // no timer fires into the destroyed drawer
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("the replay scroll never changes the selection", () => {
+  const current = (d: { shadow: ShadowRoot }) => rowsOf(d).filter((r) => r.getAttribute("aria-current") === "true").map((r) => r.dataset.hunk);
+  it("while it scrolls past other changes, the current change and the cursor stay the same, during and after", async () => {
+    const d = await mount();
+    await pick(d, 0);
+    window.dispatchEvent(new Event("wheel")); // the reader scrolled by hand: the navigation pin is released, the spy is free
+    await flush();
+    const cursor = JSON.stringify(readCursor());
+    expect(current(d)).toEqual(["0"]);
+    key("h");
+    await flush();
+    // the replay scroll sweeps other changes across the anchor line; each one would win the spy's choice if it were unpinned
+    for (const i of [1, 2]) {
+      crosses(document.getElementById("b0")!, false);
+      crosses(document.getElementById(`b${i}`)!, true);
+      await vi.advanceTimersByTimeAsync(400); // longer than the 250 ms dwell
+      expect(current(d)).toEqual(["0"]);
+      expect(JSON.stringify(readCursor())).toBe(cursor);
+    }
+    await vi.advanceTimersByTimeAsync(5000); // and long after the scroll settled
+    expect(current(d)).toEqual(["0"]);
+    expect(JSON.stringify(readCursor())).toBe(cursor);
+  });
+
+  it("the pin releases the way it does after j/k: on the reader's own scroll", async () => {
+    const d = await mount();
+    await pick(d, 0);
+    key("h");
+    await flush();
+    crosses(document.getElementById("b1")!, true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(current(d)).toEqual(["0"]);
+    window.dispatchEvent(new Event("wheel"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(current(d)).toEqual(["1"]); // the spy is back in charge
+  });
+});
+
+describe("the row emphasis", () => {
+  const tinted = (d: { shadow: ShadowRoot }) => rowsOf(d).filter((r) => r.hasAttribute("data-flash")).map((r) => r.dataset.hunk);
+  it("replaying on row A and then on row B tints only B, and after the timeout neither", async () => {
+    const d = await mount();
+    await pick(d, 0);
+    key("h");
+    await flush();
+    expect(tinted(d)).toEqual(["0"]);
+    await pick(d, 1); // another change becomes current (the first row's timer is still running)
+    key("h");
+    await flush();
+    expect(tinted(d)).toEqual(["1"]); // A was cleared, not left tinted
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(tinted(d)).toEqual([]);
+  });
+  it("two quick presses on the same row leave it tinted once, then clear", async () => {
+    const d = await mount();
+    await pick(d, 0);
+    key("h");
+    key("h");
+    await flush();
+    expect(tinted(d)).toEqual(["0"]);
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(tinted(d)).toEqual([]);
+  });
+  it("destroy() clears the emphasis and its timer", async () => {
+    const d = await mount();
+    await pick(d, 0);
+    key("h");
+    await flush();
+    const row = rowsOf(d)[0]!;
+    d.destroy();
+    drawer = undefined;
+    expect(row.hasAttribute("data-flash")).toBe(false);
     expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
   });
 });
