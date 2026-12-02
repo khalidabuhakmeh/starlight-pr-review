@@ -75,6 +75,12 @@ async function check(manager, tarball) {
   cfg = `import { starlightPrReview } from 'starlight-pr-review';\n` + cfg.replace("starlight({", "starlight({\n\t\t\tplugins: [starlightPrReview()],");
   fs.writeFileSync(cfgPath, cfg);
 
+  // Runtime exports as a consumer sees them: resolved from the site through the package's exports map (no shell, no quoting).
+  const exportsOut = run(process.execPath, ["--input-type=module", "-e", "import('starlight-pr-review').then((m) => console.log(JSON.stringify(Object.keys(m).sort())))"], { cwd: dir, shell: false }).trim();
+  const wantExports = JSON.stringify(["default", "starlightPrReview"]);
+  if (exportsOut.split(/\r?\n/).pop() !== wantExports) fail(`${manager}: runtime exports of starlight-pr-review are ${exportsOut}, expected ${wantExports}`);
+  console.log(`ok: runtime exports ${wantExports}`);
+
   // The CLI must start from the installed package.
   const help = manager === "npm" ? run("npx", ["--no-install", "starlight-pr-review", "--help"], { cwd: dir }) : run("pnpm", ["exec", "starlight-pr-review", "--help"], { cwd: dir });
   if (!/Usage: starlight-pr-review/.test(help)) fail(`--help output unexpected:\n${help}`);
