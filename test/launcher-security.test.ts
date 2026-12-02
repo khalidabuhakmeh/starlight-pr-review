@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { assertSafeInTree, assertWorktreeSafe, decideTrust, guardedRels, isTrusted, parseArgs, passthroughEnv, sensitiveChanges } from "../src/cli/lib.mjs";
+import { writeFileNoFollow, assertSafeInTree, assertWorktreeSafe, decideTrust, guardedRels, isTrusted, parseArgs, passthroughEnv, sensitiveChanges } from "../src/cli/lib.mjs";
 
 const same = { isCrossRepository: false, authorAssociation: "NONE", author: { login: "a" } };
 const fork = (assoc: string) => ({ isCrossRepository: true, authorAssociation: assoc, author: { login: "b" }, headRepositoryOwner: { login: "b" } });
@@ -69,14 +69,14 @@ describe.each([["nested site", "astro"], ["nested two deep", "docs/site"], ["sit
     cache = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "prr-cache-")));
     wt = path.join(cache, "o-r-pr-1");
     outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "prr-outside-")));
-    fs.mkdirSync(path.join(wt, rel("src/plugins")), { recursive: true });
+    fs.mkdirSync(path.join(wt, rel("src")), { recursive: true });
   });
-  const dest = () => path.join(wt, rel("src/plugins/pr-review"));
+  const dest = () => path.join(wt, rel("astro.review.config.mjs"));
 
   it("accepts a normal tree (including not-yet-existing destinations)", () => {
     expect(() => assertSafeInTree(cache, wt, dest())).not.toThrow();
     expect(() => assertWorktreeSafe(cache, wt, guarded())).not.toThrow();
-    fs.mkdirSync(dest(), { recursive: true });
+    fs.writeFileSync(dest(), "x");
     fs.mkdirSync(path.join(wt, rel("node_modules")));
     expect(() => assertWorktreeSafe(cache, wt, guarded())).not.toThrow();
   });
@@ -91,9 +91,6 @@ describe.each([["nested site", "astro"], ["nested two deep", "docs/site"], ["sit
     }
   });
   it.each([
-    ["src", "src"],
-    ["src/plugins", "src/plugins"],
-    ["the destination itself", "src/plugins/pr-review"],
     ["node_modules", "node_modules"],
     [".astro", ".astro"],
     ["the generated config file", "astro.review.config.mjs"],
@@ -123,5 +120,27 @@ describe.each([["nested site", "astro"], ["nested two deep", "docs/site"], ["sit
   });
   it("requires the caller to name the guarded paths (no origin-layout default)", () => {
     expect(() => assertWorktreeSafe(cache, wt)).toThrow(/guarded paths/);
+  });
+});
+
+describe("writeFileNoFollow", () => {
+  const mk = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "prr-nf-")));
+  it("refuses a symlink at the review-config path and leaves the target untouched", () => {
+    const d = mk(); const outside = path.join(mk(), "victim"); fs.writeFileSync(outside, "keep");
+    const cfg = path.join(d, "astro.review.config.mjs");
+    fs.symlinkSync(outside, cfg);
+    expect(() => writeFileNoFollow(cfg, "x")).toThrow(/symlink/);
+    expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+  });
+  it("refuses a symlink at the state-file path (even dangling)", () => {
+    const d = mk(); const f = path.join(d, "pr-review-launcher.json");
+    fs.symlinkSync(path.join(d, "nowhere"), f);
+    expect(() => writeFileNoFollow(f, "x")).toThrow(/symlink/);
+    expect(fs.existsSync(path.join(d, "nowhere"))).toBe(false);
+  });
+  it("creates new files and replaces stale regular files", () => {
+    const f = path.join(mk(), "a.json");
+    writeFileNoFollow(f, "1"); writeFileNoFollow(f, "2");
+    expect(fs.readFileSync(f, "utf8")).toBe("2");
   });
 });

@@ -4,11 +4,15 @@
  * in Node to inject VT_HEAD_SCRIPT); no secrets anywhere in the injected text.
  */
 
+import { clientAdapter } from "./adapter.js";
+
 export const DIR_KEY = "pr-review:dir";
 export const ON_KEY = "pr-review:on";
 export const DRAWER_HTML_KEY = "pr-review:drawer-html";
 /** The browser's previous history.scrollRestoration, saved while a change navigation sets it to "manual". */
 export const SR_KEY = "pr-review:sr";
+/** The page's code-line selector and offset rule, kept for the head script of the next page (it runs before any module). */
+export const CL_KEY = "pr-review:code-lines";
 export type Direction = "forward" | "backward";
 
 /** Elements that get a view-transition-name, only for the duration of a transition. */
@@ -60,6 +64,7 @@ if(S.getItem(${JSON.stringify(ON_KEY)})!=="1")return;
 var G=S.getItem("pr-review:goto");
 var st=document.createElement("style");st.setAttribute("data-pr-review-vt","");st.textContent=${JSON.stringify(VT_CSS)};(document.head||document.documentElement).appendChild(st);
 if(G){try{S.setItem(${JSON.stringify(SR_KEY)},history.scrollRestoration);history.scrollRestoration="manual"}catch(x){}if(location.hash)try{history.replaceState(history.state,"",location.pathname+location.search)}catch(x){}var ex=document.createElement("link");ex.rel="expect";ex.href="#pr-review-none";ex.setAttribute("blocking","render");(document.head||document.documentElement).appendChild(ex);window.__PR_VT__=new Promise(function(r){window.__PR_VT_DONE__=r;setTimeout(r,3000)});window.__PR_VT__.then(function(){var p=S.getItem(${JSON.stringify(SR_KEY)});if(p){try{history.scrollRestoration=p}catch(x){}S.removeItem(${JSON.stringify(SR_KEY)})}})}
+var CS=".ec-line",CO=null;try{var CC=JSON.parse(S.getItem(${JSON.stringify(CL_KEY)})||"null");if(CC&&typeof CC.sel==="string"){CS=CC.sel;if(typeof CC.off==="string")CO=new Function("return ("+CC.off+")")()}}catch(x){}
 var SEL=${JSON.stringify(VT_NAMES)};
 function nameAll(){var a=[],k,e;for(k in SEL){e=document.querySelector(SEL[k]);if(e){e.style.setProperty("view-transition-name",k);a.push(e)}}return a}
 function clearAll(a){for(var i=0;i<a.length;i++){a[i].style.removeProperty("view-transition-name");if(a[i].getAttribute("style")==="")a[i].removeAttribute("style")}}
@@ -70,7 +75,7 @@ if(g.kind==="image"){var im=document.querySelectorAll("img[data-pr-src]");for(i=
 for(i=0;i<els.length&&!hit;i++){e=els[i];if(e.getAttribute("data-pr-src")!==g.path)continue;r=/^(\\d+)(?:-(\\d+))?$/.exec(e.getAttribute("data-pr-lines")||"");if(!r)continue;a=+r[1];b=r[2]?+r[2]:a;
 if(g.del?((a<=g.lo&&g.lo<=b&&g.lo>0)||a>=g.lo):(a<=g.hi&&g.lo<=b))hit=e}
 if(!hit)return;var t=hit,cl=hit.getAttribute("data-pr-code-lines");
-if(cl){var m=/^(\\d+)/.exec(hit.getAttribute("data-pr-lines")||""),ls=hit.querySelectorAll(".ec-line"),off=+cl-ls.length,k,ln;if(m)for(k=0;k<ls.length;k++){ln=+m[1]+1+k+off;if(g.del?ln>=g.lo:(ln>=g.lo&&ln<=g.hi)){t=ls[k];break}}}
+if(cl){var m=/^(\\d+)/.exec(hit.getAttribute("data-pr-lines")||""),ls=hit.querySelectorAll(CS),off=CO?CO(+cl,ls.length):+cl-ls.length,k,ln;if(m)for(k=0;k<ls.length;k++){ln=+m[1]+1+k+off;if(g.del?ln>=g.lo:(ln>=g.lo&&ln<=g.hi)){t=ls[k];break}}}
 t.scrollIntoView({block:"center",behavior:"instant"});window.__PR_EARLY__=true}catch(x){}}
 function restoreDrawer(){try{if(document.querySelector("pr-review-host")||!document.body)return;var html=S.getItem(${JSON.stringify(DRAWER_HTML_KEY)});if(!html)return;var h=document.createElement("pr-review-host");h.setAttribute("data-placeholder","");h.setAttribute("inert","");h.style.cssText="all: initial;";h.attachShadow({mode:"open"}).innerHTML=html;document.body.appendChild(h)}catch(x){}}
 addEventListener("pageswap",function(e){if(!e.viewTransition)return;try{var h=document.querySelector("pr-review-host");if(h&&h.shadowRoot){var t=h.shadowRoot.innerHTML;if(t.length<1500000)S.setItem(${JSON.stringify(DRAWER_HTML_KEY)},t)}}catch(x){}prep(e.viewTransition)});
@@ -80,7 +85,21 @@ addEventListener("pagereveal",function(e){var vt=e.viewTransition;if(!vt){if(win
 /** Record which way the next cross-page change navigation goes (read by the head script on both pages). */
 export function setDirection(dir: Direction | null, store: Pick<Storage, "setItem" | "removeItem"> = sessionStorage, now = Date.now()) {
   if (!dir) store.removeItem(DIR_KEY);
-  else store.setItem(DIR_KEY, JSON.stringify({ dir, t: now }));
+  else {
+    store.setItem(DIR_KEY, JSON.stringify({ dir, t: now }));
+    persistCodeLines(store);
+  }
+}
+/** Hand the adapter's code-line selector and offset rule (read at call time) to the next page's head script. */
+export function persistCodeLines(store: Pick<Storage, "setItem">): void {
+  try {
+    const a = clientAdapter();
+    let off = String(a.codeLineOffset);
+    if (!/^function\b/.test(off) && /^[\w$]+\s*\(/.test(off)) off = `function ${off}`; // method shorthand -> expression
+    store.setItem(CL_KEY, JSON.stringify({ sel: a.codeLineSelector, off }));
+  } catch {
+    /* ignore */
+  }
 }
 export function readDirection(store: Pick<Storage, "getItem"> = sessionStorage, now = Date.now()): Direction | null {
   try {

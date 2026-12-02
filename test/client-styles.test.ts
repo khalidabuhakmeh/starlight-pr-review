@@ -10,7 +10,8 @@ describe("drawer stylesheet", () => {
   it("the host sets the font from the Starlight font token, so the overlay layer (outside the aside) inherits it too", () => {
     const host = /:host\s*\{[^}]*\}/.exec(css)![0];
     expect(host).toMatch(/font:\s*13px\/1\.4\s*var\(--prr-font\)/);
-    expect(host).toMatch(/--prr-font: var\(--prr-theme-font, var\(--sl-font,/); // a theme token that cannot resolve must not void the `font` shorthand
+    // Starlight leaves --sl-font unset on a stock site; the chain must still resolve (else all: initial leaves the browser serif).
+    expect(host).toContain("--prr-font: var(--prr-site-font, var(--sl-font, var(--sl-font-system,");
   });
   it("uses no one-sided accent borders", () => {
     expect(css).not.toMatch(/border-(left|right|top|bottom):\s*[2-9]px/);

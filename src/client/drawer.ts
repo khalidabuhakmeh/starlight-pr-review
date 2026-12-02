@@ -210,7 +210,7 @@ export class Drawer {
   constructor() {
     // An adopted placeholder already has "all: initial" plus the head script's inline view-transition-name; the `all` shorthand would reset it.
     if (!this.host.hasAttribute("style")) this.host.style.setProperty("all", "initial");
-    for (const [k, v] of Object.entries(clientThemeVars())) this.host.style.setProperty(k.replace("--prr-", "--prr-theme-"), v);
+    for (const [k, v] of Object.entries(clientThemeVars())) this.host.style.setProperty(k, v);
     const style = document.createElement("style");
     style.textContent = css;
     this.aside.setAttribute("aria-label", "PR review");

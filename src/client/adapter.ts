@@ -6,13 +6,16 @@ import { defaultTheme, resolveClientAdapter, themeVars } from "../adapters/defau
 import type { ClientAdapter, PrReviewTheme, ResolvedClientAdapter } from "../adapters/types.js";
 
 let active: ResolvedClientAdapter = resolveClientAdapter();
-let theme: PrReviewTheme = defaultTheme;
+/** The site's explicit theme overrides only; the drawer stylesheet supplies the defaults. */
+let overrides: PrReviewTheme = {};
 
 export const clientAdapter = (): ResolvedClientAdapter => active;
-export const clientTheme = (): PrReviewTheme => theme;
-export const clientThemeVars = () => themeVars(theme);
+/** The effective theme (defaults plus site overrides), for display and tests. */
+export const clientTheme = (): PrReviewTheme => ({ ...defaultTheme, ...overrides });
+/** Inline custom properties for the drawer host: site overrides only. */
+export const clientThemeVars = () => themeVars(overrides);
 
 export function installClientAdapter(site?: ClientAdapter | null, siteTheme?: PrReviewTheme | null): void {
   active = resolveClientAdapter(site);
-  theme = { ...defaultTheme, ...(siteTheme ?? {}) };
+  overrides = { ...(siteTheme ?? {}) };
 }

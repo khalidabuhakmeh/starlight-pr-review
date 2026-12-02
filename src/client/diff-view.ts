@@ -267,8 +267,8 @@ export function renderDiffNote(message: string, link?: { href: string; label: st
 
 // ---------------------------------------------------------------- CSS
 
-const FONT = "var(--prr-font, var(--sl-font, system-ui, sans-serif))";
-const MONO = "var(--prr-mono, var(--sl-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))";
+const FONT = "var(--prr-font, var(--sl-font, var(--sl-font-system, ui-sans-serif, system-ui, sans-serif)))";
+const MONO = "var(--prr-mono, var(--sl-font-mono, var(--sl-font-system-mono, ui-monospace, SFMono-Regular, Menlo, monospace)))";
 const SURFACE = "var(--prr-surface, var(--sl-color-bg, #fff))";
 const SURFACE2 = "var(--prr-surface-2, var(--sl-color-gray-6, #eceef2))";
 const BORDER = "var(--prr-border, var(--sl-color-hairline, #8884))";

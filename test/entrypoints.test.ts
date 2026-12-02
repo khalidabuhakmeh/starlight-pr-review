@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import prReview, { clientAdapterModuleSource, computeContentPrefix, starlightPrReview } from "../src/index.js";
 
@@ -27,6 +28,18 @@ describe("entrypoints", () => {
     expect(computeContentPrefix(join(top, "src"), top)).toBe("src/content/docs/");
     expect(computeContentPrefix(join(top, "examples/site/src"), join(top, "examples/site"))).toBe("examples/site/src/content/docs/");
     expect(computeContentPrefix(join(top, "examples/site/src"), top, top)).toBe("examples/site/src/content/docs/");
+  });
+
+  it("adds the package root to vite.server.fs.allow in dev, keeping the workspace root and user entries", () => {
+    const c = ctx("/tmp/site");
+    c.config.vite = { server: { fs: { allow: ["/custom"] } } };
+    (prReview().hooks["astro:config:setup"] as any)(c);
+    const allow: string[] = c.updateConfig.mock.calls[0][0].vite.server.fs.allow;
+    expect(allow).toContain("/custom");
+    expect(allow.some((p) => p.replace(/\\/g, "/").replace(/\/$/, "") === fileURLToPath(new URL("../", import.meta.url)).replace(/\\/g, "/").replace(/\/$/, ""))).toBe(true);
+    const d = ctx("/tmp/site");
+    (prReview().hooks["astro:config:setup"] as any)(d);
+    expect(d.updateConfig.mock.calls[0][0].vite.server.fs.allow.length).toBe(2); // workspace root + package root
   });
 
   it("prReview({ adapter }) registers a virtual client-adapter module with the site module and theme (dev only)", () => {

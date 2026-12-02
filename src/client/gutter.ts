@@ -1,6 +1,7 @@
 /** Hover "+" gutter, drawn in the drawer's own layer. Reads site geometry; never writes to site DOM. */
 import { ATTR_CODE_LINES, ATTR_LINES, ATTR_SRC } from "../shared/attrs.js";
 import { button } from "./dom.js";
+import { clientAdapter } from "./adapter.js";
 import { codeLineMap, parseRange } from "./nav.js";
 import type { Ctx } from "./ctx.js";
 import { rangeLabel, shortPath } from "./ctx.js";
@@ -21,7 +22,7 @@ const MAX_QUOTE = 300;
 
 export function renderedText(el: Element): string {
   if (el.matches("img")) return (el.getAttribute("alt") ?? "").trim();
-  if (el.hasAttribute(ATTR_CODE_LINES)) return [...el.querySelectorAll(".ec-line")].map((l) => l.textContent ?? "").join("\n");
+  if (el.hasAttribute(ATTR_CODE_LINES)) return [...el.querySelectorAll(clientAdapter().codeLineSelector)].map((l) => l.textContent ?? "").join("\n");
   const c = el.cloneNode(true) as Element; // a detached copy: the site DOM is untouched
   c.querySelectorAll("[data-shb-badge], .sl-anchor-link, script, style").forEach((n) => n.remove());
   return (c.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -39,7 +40,7 @@ export function targetFromElement(start: Element | null): GutterTarget | null {
   const path = block.getAttribute(ATTR_SRC)!;
   const range = parseRange(block.getAttribute(ATTR_LINES));
   if (!range) return null;
-  const lineEl = start!.closest(".ec-line");
+  const lineEl = start!.closest(clientAdapter().codeLineSelector);
   if (lineEl && block.contains(lineEl) && block.hasAttribute(ATTR_CODE_LINES)) {
     const hit = codeLineMap(block)?.find((m) => m.el === lineEl);
     if (hit) {

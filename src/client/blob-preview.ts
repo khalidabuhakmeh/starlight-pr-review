@@ -723,8 +723,8 @@ export function renderTextDiff(patch: string): HTMLElement {
 
 // ---------------------------------------------------------------- CSS
 
-const FONT = "var(--prr-font, var(--sl-font, system-ui, sans-serif))";
-const MONO = "var(--sl-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
+const FONT = "var(--prr-font, var(--sl-font, var(--sl-font-system, ui-sans-serif, system-ui, sans-serif)))";
+const MONO = "var(--prr-mono, var(--sl-font-mono, var(--sl-font-system-mono, ui-monospace, SFMono-Regular, Menlo, monospace)))";
 /** Starlight variables for both themes; tonal surfaces, 12px radius, no shadows. */
 export const BLOB_PREVIEW_CSS = `
 .pbp, .pbv, .pbd, .pbv-overlay { font-family: ${FONT}; font-size: 13px; line-height: 1.45; color: var(--sl-color-text, #23262f); box-sizing: border-box; }

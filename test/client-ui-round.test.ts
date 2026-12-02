@@ -163,7 +163,7 @@ describe("rail and chips", () => {
     const css = readFileSync("src/client/styles.css", "utf8");
     expect(css).not.toMatch(/--prr-signal/);
     expect(css.replace(/--prr-accent:[^;]*;/, "")).not.toMatch(/--sl-color-accent(?!-)/);
-    expect(css).toMatch(/--prr-accent: var\(--prr-theme-accent, var\(--sl-color-accent/);
+    expect(css).toMatch(/--prr-accent: var\(--prr-site-accent, var\(--sl-color-accent/);
   });
 });
 

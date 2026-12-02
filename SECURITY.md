@@ -16,3 +16,5 @@ Use GitHub private vulnerability reporting on
 - Loopback-only: the review API listens on localhost.
 - Writes go to the reviewer's own pending GitHub review through their `gh` login; the token stays in the dev-server process.
 - The CLI has a trust gate before running a PR's code.
+- `--dry-run` (and the local sample) only guarantees that the plugin never writes to GitHub. The PR's own site code (Astro config, integrations, components) still runs locally with the reviewer's access; the trust gate is the control for that, not dry-run.
+- The CLI refuses to write its generated config or state file through a symlink committed in a PR.

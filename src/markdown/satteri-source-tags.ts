@@ -16,6 +16,8 @@ interface State {
   off: number | undefined;
   blocks: CodeBlockRecord[];
   i: number;
+  /** Set by the post plugin's `before` hook: rendered roots matched the recorded blocks one-to-one. */
+  match?: boolean;
 }
 interface Opts {
   root?: string;
@@ -85,14 +87,33 @@ export function satteriPrSourceTags(options: Opts = {}) {
 
 export function satteriPrSourceTagsPost(options: Opts = {}) {
   const warn = warnOnce(options.warn);
+  const countRoots = (n: any): number => {
+    if (n?.type === "element" && n.tagName === "div" && classes(n).includes("expressive-code")) return 1;
+    let c = 0;
+    for (const k of n?.children ?? []) c += countRoots(k);
+    return c;
+  };
   return {
     name: "pr-review-tags-post",
+    // Same rule as the unified post plugin: tag only when the rendered roots and recorded blocks line up by count.
+    before(root: any, ctx: any) {
+      try {
+        const st: State | undefined = ctx.data[KEY];
+        if (!st) return;
+        const roots = countRoots(root);
+        st.match = roots === st.blocks.length;
+        if (!st.match && (roots || st.blocks.length))
+          warn(`code block count mismatch in ${st.src} (recorded ${st.blocks.length}, rendered ${roots}); code blocks left untagged`);
+      } catch (e) {
+        warn(`source tagging failed (${(e as Error)?.message ?? e}); code blocks left untagged`);
+      }
+    },
     element: {
       filter: ["div"],
       visit(node: any, ctx: any) {
         try {
           const st: State | undefined = ctx.data[KEY];
-          if (!st || !st.blocks.length || !classes(node).includes("expressive-code")) return;
+          if (!st || !st.match || !st.blocks.length || !classes(node).includes("expressive-code")) return;
           const b = st.blocks[st.i++];
           if (!b?.lines) return;
           ctx.setProperty(node, ATTR_SRC, st.src);

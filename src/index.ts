@@ -3,10 +3,11 @@
  * Client entrypoints are referenced by path only, never imported, so no client code reaches the build graph.
  */
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AstroIntegration } from "astro";
+import { searchForWorkspaceRoot } from "vite";
 import { VT_HEAD_SCRIPT } from "./client/vt.js";
 import { registerSourceTagging, registerSourceTaggingPost } from "./markdown/register.js";
 import type { PrReviewAdapter } from "./adapters/types.js";
@@ -17,6 +18,12 @@ import { dryRunFromEnv } from "./server/github/transport.js";
 import { configHostIsLoopback, Guard } from "./server/guard.js";
 import { createLogger } from "./server/log.js";
 import { unsafeRuntimeDir } from "./server/safe-root.js";
+
+/** Client sources ship as .ts under src/client; when running from dist/ they sit in ../src/client. */
+function clientEntry(name: string): string {
+  const here = fileURLToPath(new URL(`./client/${name}`, import.meta.url));
+  return existsSync(here) ? here : fileURLToPath(new URL(`../src/client/${name}`, import.meta.url));
+}
 
 export const TOOLBAR_APP_ID = "pr-review";
 
@@ -95,7 +102,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
           id: TOOLBAR_APP_ID,
           name: "PR Review",
           icon: THUMBS_UP_ICON,
-          entrypoint: fileURLToPath(new URL("./client/toolbar-app.ts", import.meta.url)),
+          entrypoint: clientEntry("toolbar-app.ts"),
         });
         tagging = registerSourceTagging(config.markdown.processor, logger);
         contentPrefix = computeContentPrefix(fileURLToPath(config.srcDir), fileURLToPath(config.root));
@@ -105,20 +112,28 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
             : resolved.client
           : undefined;
         const resolvedId = "\0" + CLIENT_ADAPTER_ID;
+        // The plugin's client files live in this package, which may be outside the site's Vite workspace (npx cache, another checkout).
+        const fsAllow = [
+          ...(config.vite?.server?.fs?.allow ?? []),
+          ...(config.vite?.server?.fs?.allow?.length ? [] : [searchForWorkspaceRoot(fileURLToPath(config.root))]),
+          fileURLToPath(new URL("../", import.meta.url)),
+        ];
         updateConfig({
           vite: {
+            server: { fs: { allow: fsAllow } },
             plugins: [
               {
                 name: "starlight-pr-review:client-adapter",
                 resolveId: (id: string) => (id === CLIENT_ADAPTER_ID ? resolvedId : undefined),
-                load: (id: string) => (id === resolvedId ? clientAdapterModuleSource(clientPath, resolved.theme) : undefined),
+                // Only the site's explicit theme goes to the page; the drawer stylesheet carries the defaults.
+                load: (id: string) => (id === resolvedId ? clientAdapterModuleSource(clientPath, options.adapter?.theme ?? {}) : undefined),
               },
             ],
           },
         });
         // The secret is only safe in the page because the API is loopback-only (see server/channel.ts).
         injectScript("page", channel.scriptSource());
-        injectScript("page", `import ${JSON.stringify(fileURLToPath(new URL("./client/main.ts", import.meta.url)))};`);
+        injectScript("page", `import ${JSON.stringify(clientEntry("main.ts"))};`);
         // Opt-in cross-document view transitions (T1.18): a tiny sync script that only acts while review mode is on.
         injectScript("head-inline", VT_HEAD_SCRIPT);
         if (!configHostIsLoopback(config.server?.host)) {
