@@ -37,13 +37,18 @@
     "src/client",
     "src/adapters",
     "src/shared",
-    "bin",
+    "src/cli",
     "scripts/check-no-pr-review.mjs",
+    "bin",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
     "SECURITY.md"
   ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "engines": {
     "node": ">=22"
   },
@@ -59,7 +64,8 @@
     "test:build-guard": "node scripts/check-no-pr-review.mjs dist",
     "test:layout": "node scripts/layout-equivalence.mjs",
     "test:vt": "node scripts/vt-scroll.mjs",
-    "test:composer-layout": "node scripts/composer-layout.mjs"
+    "test:composer-layout": "node scripts/composer-layout.mjs",
+    "test:pack": "node scripts/pack-smoke.mjs"
   },
   "dependencies": {
     "github-slugger": "2.0.0",

@@ -32,3 +32,39 @@ jobs:
       - run: npm run build -w examples/starlight
       - run: npm run check:neutral
       - run: node scripts/smoke-dev.mjs
+
+  pack-smoke:
+    name: pack smoke (ubuntu, npm + pnpm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install --global pnpm@10
+      - run: npm ci
+      - run: node scripts/pack-smoke.mjs
+
+  oldest-supported:
+    name: oldest supported (astro 7.0.2, starlight 0.41.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PACK_SMOKE_ASTRO: 7.0.2
+      PACK_SMOKE_STARLIGHT: 0.41.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install --global pnpm@10
+      - run: npm ci
+      # Installs the tarball into a fresh Starlight site pinned to the oldest supported versions, then runs astro dev against it.
+      - run: node scripts/pack-smoke.mjs

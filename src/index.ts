@@ -62,6 +62,30 @@ export interface PrReviewOptions {
   adapter?: PrReviewAdapter;
   /** Starlight sidebar config, used by the default section labels. `starlightPrReview` fills it in. */
   sidebar?: readonly unknown[];
+  /**
+   * Used by the generated review config of the `starlight-pr-review` CLI: if the site already registers the plugin itself,
+   * that registration (and its adapter) wins and this instance stays inert. Site code normally never sets this.
+   */
+  yieldToSite?: boolean;
+}
+
+/**
+ * Per-process record of which instance owns the review UI for a project root. Cleared when the dev server closes
+ * (and on restart), so config reloads start fresh.
+ */
+interface Registration {
+  yielding: boolean;
+  /** Turns the registered instance off (used when a site registration arrives after a yielding one). */
+  deactivate: () => void;
+  moduleSource: () => string;
+  /** The owning integration object; the entry is stale unless it is still in the config's integration list. */
+  ref: AstroIntegration;
+  toolbarAdded: boolean;
+}
+const registrations = new Map<string, Registration>();
+/** Test hook: forget all registrations. */
+export function resetRegistrations(): void {
+  registrations.clear();
 }
 
 export const CLIENT_ADAPTER_ID = "virtual:starlight-pr-review/client-adapter";
@@ -111,22 +135,59 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
   const channel = createChannel({ guard, statusExtra: () => ({ dryRun: dryRunFromEnv() }) });
   let active = false;
   let tagging = false;
-  return {
+  let rootKey = "";
+  let myModuleSource = (): string => "";
+  const integrationRef: AstroIntegration = {
     name: "pr-review",
     hooks: {
       "astro:config:setup": ({ command, config, updateConfig, addDevToolbarApp, injectScript, logger }) => {
         if (command !== "dev") return;
         if (process.env.PR_REVIEW === "0") return;
+        rootKey = fileURLToPath(config.root);
+        const yielding = options.yieldToSite === true;
+        // Other registrations are visible either through the integration list (raw integrations, either order) or
+        // through the registry (instances added by Starlight's addIntegration that ran before this one).
+        const self = integrationRef;
+        const all = ((config as { integrations?: readonly { name?: string }[] }).integrations ?? []) as readonly unknown[];
+        const listed = all.some((i) => i && i !== self && (i as { name?: string }).name === "pr-review");
+        let existing = registrations.get(rootKey);
+        if (existing && !all.includes(existing.ref)) existing = undefined; // left over from an earlier config load
+        let takeover: Registration | undefined;
+        if (existing) {
+          if (yielding || !existing.yielding) {
+            logger.warn("PR review is already registered for this site; this second registration stays inert (the first one is used).");
+            return;
+          }
+          takeover = existing; // a site registration arriving after a launcher one wins
+        } else if (yielding && listed) {
+          logger.warn("PR review is already registered by the site; the launcher's registration stays inert (the site's adapter is used).");
+          return;
+        }
+        if (takeover) {
+          takeover.deactivate();
+          logger.warn("PR review was already added by the launcher; the site's own registration (and adapter) replaces it.");
+        }
+        const entry: Registration = {
+          yielding,
+          deactivate: () => { active = false; },
+          moduleSource: () => myModuleSource(),
+          ref: integrationRef,
+          toolbarAdded: takeover?.toolbarAdded ?? false,
+        };
+        registrations.set(rootKey, entry);
         active = true;
 
         logger.info("PR review integration active (dev only)");
 
-        addDevToolbarApp({
-          id: TOOLBAR_APP_ID,
-          name: "PR Review",
-          icon: THUMBS_UP_ICON,
-          entrypoint: clientEntry("toolbar-app.ts"),
-        });
+        if (!entry.toolbarAdded) {
+          addDevToolbarApp({
+            id: TOOLBAR_APP_ID,
+            name: "PR Review",
+            icon: THUMBS_UP_ICON,
+            entrypoint: clientEntry("toolbar-app.ts"),
+          });
+          entry.toolbarAdded = true;
+        }
         tagging = registerSourceTagging(config.markdown.processor, logger);
         contentPrefix = computeContentPrefix(fileURLToPath(config.srcDir), fileURLToPath(config.root));
         const clientPath = resolved.client
@@ -135,6 +196,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
             : resolved.client
           : undefined;
         const resolvedId = "\0" + CLIENT_ADAPTER_ID;
+        myModuleSource = () => clientAdapterModuleSource(clientPath, options.adapter?.theme ?? {});
         // The plugin's client files live in this package, which may be outside the site's Vite workspace (npx cache, another checkout).
         const fsAllow = [
           ...(config.vite?.server?.fs?.allow ?? []),
@@ -149,7 +211,8 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
                 name: "starlight-pr-review:client-adapter",
                 resolveId: (id: string) => (id === CLIENT_ADAPTER_ID ? resolvedId : undefined),
                 // Only the site's explicit theme goes to the page; the drawer stylesheet carries the defaults.
-                load: (id: string) => (id === resolvedId ? clientAdapterModuleSource(clientPath, options.adapter?.theme ?? {}) : undefined),
+                // The registered owner's module wins, even if an earlier (replaced) instance's plugin answers first.
+                load: (id: string) => (id === resolvedId ? (registrations.get(rootKey)?.moduleSource() ?? myModuleSource()) : undefined),
               },
             ],
           },
@@ -178,6 +241,9 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
         server.middlewares.use("/__pr-review", (req, res, next) => channel.middleware(req, res, next));
         registerApi(channel, { root: server.config.root, logger: createLogger(logger, ""), contentPrefix, adapter: options.adapter, sidebar: options.sidebar });
       },
+      "astro:server:done": () => {
+        if (rootKey) registrations.delete(rootKey);
+      },
       "astro:server:start": ({ address, logger }) => {
         if (!active) return;
         guard.setBound(address);
@@ -187,6 +253,7 @@ export default function prReview(options: PrReviewOptions = {}): AstroIntegratio
       },
     },
   };
+  return integrationRef;
 }
 
 /**

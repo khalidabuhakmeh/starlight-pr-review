@@ -85,7 +85,7 @@ describe("review config + install decision", () => {
   it("config appends prReview and keeps integrations", () => {
     const s = L.reviewConfigSource();
     expect(s).toContain('from "./astro.config.mjs"');
-    expect(s).toContain("...(config.integrations ?? []), prReview()");
+    expect(s).toContain("...(config.integrations ?? []), prReview({ yieldToSite: true })");
     expect(s).toContain('import prReview from "file:///integration/index.ts";');
     expect(s).not.toContain("src/plugins");
   });
