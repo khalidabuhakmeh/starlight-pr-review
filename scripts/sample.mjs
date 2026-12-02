@@ -82,7 +82,8 @@ await run("git", ["checkout", "--detach", sha], clone);
 
 // ---- install ----
 const env = { ...process.env, PR_REVIEW_REPO: slug, PR_REVIEW_PR: pr, PR_REVIEW_DRY_RUN: "1" };
-// Defense in depth, not isolation: the plugin falls back to `gh auth token`, and the site code runs as you.
+// Defense in depth, not isolation: the plugin itself never reads a token (all GitHub access goes through `gh`, which
+// uses its own login), and the PR's site code still runs as you.
 delete env.GH_TOKEN; delete env.GITHUB_TOKEN;
 const lock = path.join(clone, "package-lock.json");
 const hasLock = fs.existsSync(lock);
