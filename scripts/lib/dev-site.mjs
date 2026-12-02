@@ -101,6 +101,7 @@ const BAD_LOG = /\[(warn|error)\]|\berror\b|\bwarn(ing)?\b|"level":"(warn|error)
 // plugin logs the second one depends on timing; the first is Starlight's optional i18n collection.
 const ALLOWED_LOG = [
   /^\{"message":"The collection \\"i18n\\" does not exist or is empty\. Please check your content config file for errors\.","label":"content","level":"warn"\}$/,
+  /^(?:\d\d:\d\d:\d\d )?\[WARN\] \[content\] The collection "i18n" does not exist or is empty\. Please check your content config file for errors\.$/,
   /^(?:\d\d:\d\d:\d\d )?\[ERROR\] \[pr-review\] GitHub CLI is not logged in to github\.com\. Install the GitHub CLI \(https:\/\/cli\.github\.com\) and run `gh auth login`$/,
 ];
 /** Log lines that look like warnings or errors and are not one of the two allowed notices (whole-line match). */
