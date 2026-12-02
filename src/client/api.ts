@@ -45,9 +45,23 @@ let reloadHandler: ((pr: number | null) => void) | undefined;
 const setReloadHandler = (f: (pr: number | null) => void) => {
   reloadHandler = f;
 };
+/**
+ * Resolves once this page knows its binding (first /state), or once that attempt failed or the API is mocked (then requests go out unbound
+ * and the server decides). Every bound request waits for it, so a prefetch made from cached state before /state arrives is deferred, not sent bare.
+ */
+let settleBinding!: () => void;
+const bindingReady: Promise<void> = new Promise((r) => (settleBinding = r));
+const prNumberOf = (b: string): number => Number(b.slice(b.lastIndexOf("#") + 1));
+/**
+ * A 409 reload-required reaches the drawer only when this page HAS a binding and the server's PR differs from it (or there is none).
+ * An unbound 409, or one that names the page's own PR, is not "another PR": no notice.
+ */
 const noteReload = (status: number, details: unknown) => {
   const d = details as { code?: string; pr?: number | null } | undefined;
-  if (status === 409 && d?.code === "reload-required") reloadHandler?.(typeof d.pr === "number" ? d.pr : null);
+  if (status !== 409 || d?.code !== "reload-required" || binding === undefined) return;
+  const pr = typeof d.pr === "number" ? d.pr : null;
+  if (pr !== null && pr === prNumberOf(binding)) return;
+  reloadHandler?.(pr);
 };
 /** Test hook: forget the binding (a fresh page load starts unbound). */
 export const resetBinding = () => {
@@ -56,6 +70,7 @@ export const resetBinding = () => {
 /** First state of this page binds it; later states (e.g. after a Retry) never rebind a bound page. */
 const bind = (s: ApiState): ApiState => {
   if (binding === undefined && typeof s.binding === "string") binding = s.binding;
+  settleBinding();
   return s;
 };
 const prefixOf = (): string => (window as any).__PR_REVIEW__?.prefix ?? "/__pr-review";
@@ -66,6 +81,7 @@ let bootP: Promise<Boot> | undefined;
  * kept in memory. A failure (403 under --host, 404 when the API is absent) is not cached, so a later call retries.
  */
 export async function bootstrap(): Promise<Boot> {
+  await bindingReady; // used by the diff and blob requests: they are bound, so they wait for the binding
   const b = await rawBootstrap();
   return { ...b, binding, onReloadRequired: noteReload };
 }
@@ -102,17 +118,14 @@ export const useMock = () => {
   mock = true;
 };
 
-/** Requests other than the first state wait for it (when it is in flight), so they carry the page's binding. */
-let stateP: Promise<unknown> | undefined;
-async function stateSettled(endpoint: string): Promise<void> {
-  if (endpoint === API.state || endpoint === API.redetect || binding !== undefined || !stateP) return;
-  await stateP.catch(() => undefined);
-}
+/** Only the first state and a Retry may go out unbound; everything else waits for the binding. */
+const mayBeUnbound = (endpoint: string) => endpoint === API.state || endpoint === API.redetect || endpoint === API.status;
 
-async function call<T>(endpoint: string, query?: Record<string, string | number>, body?: unknown): Promise<T> {
+async function call<T>(endpoint: string, query?: Record<string, string | number>, body?: unknown, retried = false): Promise<T> {
   const [method, path] = endpoint.split(" ");
-  await stateSettled(endpoint);
-  const { secret, prefix } = await bootstrap();
+  if (!mayBeUnbound(endpoint)) await bindingReady;
+  const { secret, prefix } = await rawBootstrap();
+  const sent = binding;
   const qs = query ? "?" + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])) : "";
   let res: Response;
   try {
@@ -132,6 +145,8 @@ async function call<T>(endpoint: string, query?: Record<string, string | number>
     json = { error: text.slice(0, 200) };
   }
   if (!res.ok) {
+    // sent without a binding but the page has one by now: wait-and-retry once instead of reporting anything
+    if (res.status === 409 && json.details?.code === "reload-required" && sent === undefined && binding !== undefined && !retried) return call<T>(endpoint, query, body, true);
     noteReload(res.status, json.details);
     throw { status: res.status, error: json.error ?? res.statusText, details: json.details } satisfies ApiError;
   }
@@ -150,7 +165,7 @@ export const api = {
   async status(): Promise<ChannelStatus> {
     if (isMock()) return { enabled: true, dryRun: true };
     try {
-      await bootstrap();
+      await rawBootstrap();
     } catch (e) {
       // Disabled (e.g. --host): /status is served without a secret and says why. Anything else is a real error.
       if ((e as ApiError).status === 403) {
@@ -168,10 +183,14 @@ export const api = {
   },
   /** Loads state; a 404 (server API not landed yet) switches to mock data. */
   async state(): Promise<ApiState> {
-    if (isMock()) return m();
+    if (isMock()) {
+      settleBinding();
+      return m();
+    }
     try {
-      return bind(await (stateP = call<ApiState>(API.state)));
+      return bind(await call<ApiState>(API.state));
     } catch (e) {
+      settleBinding(); // no binding to wait for: later requests go out unbound and the server decides
       if ((e as ApiError).status === 404) {
         useMock();
         return m();

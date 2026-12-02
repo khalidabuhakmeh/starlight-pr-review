@@ -19,6 +19,7 @@ describe("client bootstrap", () => {
     const fetchMock = vi.fn(async (url: string) => (url.endsWith("/bootstrap") ? json(200, { secret: SECRET, prefix: "/__pr-review" }) : json(200, { ok: 1 })));
     vi.stubGlobal("fetch", fetchMock);
     const { api } = await fresh();
+    await api.state(); // bound requests wait for the page's first state
     await api.classify("a.md", 1, 1);
     await api.source("a.md", 1, 1);
     const urls = fetchMock.mock.calls.map((c) => c[0]);
@@ -38,8 +39,10 @@ describe("client bootstrap", () => {
   it("a failed bootstrap is not cached", async () => {
     const f = vi.fn().mockResolvedValueOnce(json(403, { error: "x" })).mockResolvedValue(json(200, { secret: SECRET }));
     vi.stubGlobal("fetch", f);
-    const { bootstrap } = await fresh();
-    await expect(bootstrap()).rejects.toMatchObject({ status: 403 });
+    const fresh2 = fresh();
+    const { bootstrap } = await fresh2;
+    const { api } = await fresh2;
+    await expect(api.state()).rejects.toMatchObject({ status: 403 }); // the first state settles the binding (unbound), and the failed bootstrap is not cached
     await expect(bootstrap()).resolves.toMatchObject({ secret: SECRET });
   });
 });
