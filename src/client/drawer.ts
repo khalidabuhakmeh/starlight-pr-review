@@ -249,7 +249,7 @@ export class Drawer {
       expand: () => this.setCollapsed(false),
       composing: (on) => this.setComposing(on),
       onStateChange: (fn) => (this.stateSubs.add(fn), () => void this.stateSubs.delete(fn)),
-      focusFallback: () => this.focusList(),
+      focusFallback: () => (this.diffModal.isOpen && !this.composer.isOpen ? this.diffModal.focusInside() : this.focusList()),
       editDraft: (d) => this.composer.edit(d),
       gate: (p) => this.gate(p),
       visibleRight: () => this.visibleRight(),
@@ -992,7 +992,8 @@ export class Drawer {
     if (!early) {
       // nothing positioned the page (no view-transition support, or the target was not parsed at reveal): this is the one scroll
       el.scrollIntoView({ block: "center", behavior: "instant" });
-    } else if (Math.abs(delta) > 100 && Math.abs(delta) <= 400) {
+    } else if (Math.abs(delta) > (t.lines.length ? 24 : 100) && Math.abs(delta) <= 400) {
+      // (a code line is placed by the head script with the default offset rule only; the loaded adapter's exact rule corrects it here)
       // bounded fine adjustment, never a second full scroll. Up to ~100px of offset is expected: scrollIntoView centres below the
       // site's sticky header (scroll-padding), and nudging that after the reveal would be a visible move.
       scrollBy({ top: delta, behavior: "instant" as ScrollBehavior });

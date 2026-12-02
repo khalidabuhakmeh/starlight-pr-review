@@ -68,11 +68,41 @@ describe("cross-page positioning (head script) honours the adapter", () => {
     go(23);
     expect(scrolled).toEqual(["l1"]);
   });
-  it("custom selector and offset (method shorthand too)", () => {
+  it("the head script uses the persisted selector with the DEFAULT offset rule (approximate), never the adapter's function", () => {
     document.body.innerHTML = block("cl");
     installClientAdapter({ codeLineSelector: ".cl", codeLineOffset(total: number, rendered: number) { return total - rendered + 2; } });
     setDirection("forward");
-    go(25); // 20+1+i+3 = 25 => i=1
-    expect(scrolled).toEqual(["l1"]);
+    expect(JSON.parse(sessionStorage.getItem("pr-review:code-lines")!)).toEqual({ sel: ".cl" }); // data only
+    go(22); // default rule: 20+1+i+(4-3) => i=0 (the adapter's +2 is applied later, once it has loaded)
+    expect(scrolled).toEqual(["l0"]);
+  });
+  it("a planted function string is never executed, and an old stored `off` key is ignored", () => {
+    document.body.innerHTML = block("ec-line");
+    (window as any).__PWNED__ = 0;
+    sessionStorage.setItem("pr-review:code-lines", JSON.stringify({ sel: ".ec-line", off: "function(){window.__PWNED__=1;return 99}" }));
+    go(23);
+    expect((window as any).__PWNED__).toBe(0);
+    expect(scrolled).toEqual(["l1"]); // default rule
+    delete (window as any).__PWNED__;
+  });
+  it("a non-string or invalid selector falls back safely", () => {
+    document.body.innerHTML = block("ec-line");
+    sessionStorage.setItem("pr-review:code-lines", JSON.stringify({ sel: 5 }));
+    go(22);
+    expect(scrolled).toEqual(["l0"]);
+  });
+  it("a selector that does not parse falls back to the default one (inside try/catch)", () => {
+    document.body.innerHTML = block("ec-line");
+    sessionStorage.setItem("pr-review:code-lines", JSON.stringify({ sel: "[[[" }));
+    go(22);
+    expect(scrolled).toEqual(["l0"]);
+  });
+  it("a closure-based adapter offset is applied once the adapter has loaded (exact position)", async () => {
+    const { findGotoTarget } = await import("../src/client/nav.js");
+    document.body.innerHTML = block("cl");
+    const extra = 2; // a closure variable: it cannot survive being turned into source text
+    installClientAdapter({ codeLineSelector: ".cl", codeLineOffset: (total: number, rendered: number) => total - rendered + extra });
+    const t = findGotoTarget(document, { path: P, lo: 25, hi: 25 }, { newStart: 25, newEnd: 25, removed: [] })!; // 20+1+i+3 = 25 => i=1
+    expect(t.lines.map((e) => e.textContent)).toEqual(["beta"]);
   });
 });
