@@ -39,7 +39,6 @@ afterEach(() => {
   drawer?.destroy();
   vi.unstubAllGlobals();
 });
-const labels = (d: { shadow: ShadowRoot }) => [d.shadow.querySelector(".controls .meta, header .bar .meta:last-of-type")?.textContent, d.shadow.querySelector(".progress-text")!.textContent];
 const headerCounter = (d: { shadow: ShadowRoot }) => d.shadow.querySelector("header .meta-line > span.meta")!.getAttribute("title"); // the compact "2/5 viewed" carries the full label as its tooltip and accessible name
 
 describe("one progress label", () => {
@@ -47,7 +46,7 @@ describe("one progress label", () => {
     expect(progressLabel(mk().files)).toBe("2 of 5 changes viewed");
   });
 
-  it("the header and the panel bar always show the same text, as units change", async () => {
+  it("progress is shown once (header) with one accessible label, and follows the units", async () => {
     api.status.mockResolvedValue({ enabled: true });
     const s = mk();
     api.state.mockResolvedValue(s);
@@ -56,10 +55,14 @@ describe("one progress label", () => {
     void drawer.load();
     await flush();
     const agree = () => {
-      const h = headerCounter(drawer!);
-      const p = drawer!.shadow.querySelector(".progress-text")!.textContent;
-      expect(h).toBe(p);
+      const bars = drawer!.shadow.querySelectorAll("header [role=progressbar]");
+      expect(bars).toHaveLength(1);
+      expect(drawer!.shadow.querySelectorAll("aside.full [role=progressbar], .full [role=progressbar]")).toHaveLength(1); // none in the list
+      const p = bars[0]!.getAttribute("aria-label");
       expect(p).toBe(progressLabel(drawer!.state!.files));
+      expect(headerCounter(drawer!)).toBe(p);
+      expect(drawer!.shadow.querySelector("header .meta-line > span.meta")!.getAttribute("aria-hidden")).toBe("true"); // the visible "2/5 viewed" is not read twice
+      expect(drawer!.shadow.querySelector(".progress-text")).toBeNull();
       return p;
     };
     expect(agree()).toBe("2 of 5 changes viewed");
@@ -73,6 +76,5 @@ describe("one progress label", () => {
     await drawer.viewed.set({ paths: ["a.md", "c.json"], viewed: false });
     await flush();
     expect(agree()).toBe("1 of 5 changes viewed");
-    void labels;
   });
 });

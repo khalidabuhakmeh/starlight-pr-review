@@ -9,6 +9,7 @@ import {
   resolveClientAdapter,
   resolveServerAdapter,
   sidebarLabelForFolder,
+  sidebarOrderForFolder,
   tabPanelVariantLabel,
   themeVars,
   STARLIGHT_FONT,
@@ -141,6 +142,15 @@ describe("default: section labels", () => {
     expect(sidebarLabelForFolder(sidebar, "own")).toBe("Own");
     expect(sidebarLabelForFolder(sidebar, "nope")).toBeUndefined();
     expect(sidebarLabelForFolder(undefined, "guides")).toBeUndefined();
+  });
+  it("maps a folder to the index of the top-level sidebar entry that holds it", () => {
+    expect(sidebarOrderForFolder(sidebar, "guides")).toBe(0);
+    expect(sidebarOrderForFolder(sidebar, "deep/dir")).toBe(1);
+    expect(sidebarOrderForFolder(sidebar, "own")).toBe(2);
+    expect(sidebarOrderForFolder(sidebar, "nope")).toBeUndefined();
+    expect(sidebarOrderForFolder(undefined, "guides")).toBeUndefined();
+    expect(resolveServerAdapter({}, sidebar).orderFor("own")).toBe(2);
+    expect(resolveServerAdapter().orderFor("own")).toBeUndefined();
   });
   const base = (folder: string) => ({ folder, name: folder.split("/").pop()!, contentPrefix: "src/content/docs/", readFile: async () => undefined });
   it("uses the sidebar label, else the prettified folder name", async () => {
