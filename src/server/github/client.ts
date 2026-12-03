@@ -226,9 +226,12 @@ export class GitHubClient {
         continue;
       }
       const errs = res.body?.errors ?? [];
+      // exact alias strings emitted for THIS chunk: `m00`, `m01`, `m1x`, `m50` (when 50 are not sent) are not aliases of it
+      const aliases = chunk.map((_, k) => `m${k}`);
       const aliasOf = (e: GraphqlError): number | null => {
-        const m = typeof e.path?.[0] === "string" ? /^m(\d+)$/.exec(e.path[0]) : null;
-        return m && Number(m[1]) < chunk.length ? Number(m[1]) : null;
+        const seg = e.path?.[0];
+        const k = typeof seg === "string" ? aliases.indexOf(seg) : -1;
+        return k >= 0 ? k : null;
       };
       if (res.status < 200 || res.status >= 300) {
         failAll(errs.length ? errs.map((e) => e.message).join("; ") : `GitHub HTTP ${res.status}`);

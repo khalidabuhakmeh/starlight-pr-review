@@ -241,6 +241,8 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     return r;
   };
   let submitting = false;
+  /** Newest applied Viewed ordering key per unit, per review (see POST /viewed). */
+  const lastOrd = new WeakMap<object, Map<string, number>>();
 
   // ---- per-file source cache (PR head text never changes within one deps instance) ----
   const sourceCache = new WeakMap<object, Map<string, Promise<string>>>();
@@ -1171,6 +1173,24 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       throw new HttpError(422, "unknown fingerprint or path: not part of this PR", { unknownFingerprints: unknownFps, unknownPaths });
     }
     const want = b.viewed;
+    // Ordering keys (see ViewedRequest.ords): validated as input. One per entry, nothing else, positive safe integers that are not in
+    // the far future (a huge key would silence every later intent of that change).
+    let ords: Map<string, number> | null = null;
+    if (b.ords !== undefined) {
+      const o = b.ords as unknown;
+      if (!o || typeof o !== "object" || Array.isArray(o)) throw new HttpError(422, "ords must be an object");
+      const want2 = new Set([...fps.map((x) => `f:${x}`), ...paths.map((x) => `p:${x}`)]);
+      const keys = Object.keys(o);
+      const limit = Date.now() + 86_400_000;
+      ords = new Map();
+      for (const k of keys) {
+        const v = (o as Record<string, unknown>)[k];
+        if (!want2.has(k)) throw new HttpError(422, "ords has a key that is not an entry of this request");
+        if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > limit) throw new HttpError(422, "ords values must be positive integers");
+        ords.set(k, v);
+      }
+      if (want2.size !== ords.size) throw new HttpError(422, "ords must have one key per entry");
+    }
 
     return exclusive(async () => { await current(d);
       // Checked here, after the mutex is acquired and immediately before the first write: a request that queued behind a slow
@@ -1185,10 +1205,49 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         }
       };
       await verifyHead();
-      const affected = [...new Set([...fps.map((x) => owner.get(x)!), ...paths])];
+      const affectedAll = [...new Set([...fps.map((x) => owner.get(x)!), ...paths])];
       const at = opts.now ? localIso(opts.now()) : localIso();
 
-      await d.store.update((s) => {
+      // Ordered intents: the newest key per change / per file without changes, kept in memory per review (per deps instance), read and
+      // written only here, inside the mutex. An entry whose key is not newer than the last applied one is skipped (a replay or an
+      // out-of-order arrival), reported as `superseded`, and never touches GitHub. After a restart the map is empty, so the first
+      // intent per unit applies: that is safe because the client only keeps the latest intent per unit and removes it once confirmed.
+      // The one thing a restart cannot catch is a stale duplicate delivered after it.
+      const seen = (lastOrd.get(d) ?? (lastOrd.set(d, new Map()), lastOrd.get(d)!));
+      const okOrd = (unit: string, key: string) => !ords || (seen.get(unit) ?? 0) < ords.get(key)!;
+      const applyFps: string[] = [];
+      const applyPaths: string[] = [];
+      const record: Array<[string, number]> = [];
+      const skippedBy = new Map<string, number>();
+      const totalBy = new Map<string, number>();
+      const tally = (p: string, ok: boolean) => {
+        totalBy.set(p, (totalBy.get(p) ?? 0) + 1);
+        if (!ok) skippedBy.set(p, (skippedBy.get(p) ?? 0) + 1);
+      };
+      for (const fp of fps) {
+        const ok = okOrd(`f:${fp}`, `f:${fp}`);
+        tally(owner.get(fp)!, ok);
+        if (ok) {
+          applyFps.push(fp);
+          if (ords) record.push([`f:${fp}`, ords.get(`f:${fp}`)!]);
+        }
+      }
+      const pathUnits = new Map<string, string[]>(); // path entry -> the units it applies to (hunk fingerprints, or itself)
+      for (const p of paths) {
+        const hs = (d.index.get(p)?.hunks ?? []).map((h) => `f:${h.fingerprint!}`);
+        const units = hs.length ? hs : [`p:${p}`];
+        const ok = units.some((u) => okOrd(u, `p:${p}`));
+        tally(p, ok);
+        if (ok) {
+          applyPaths.push(p);
+          pathUnits.set(p, units.filter((u) => okOrd(u, `p:${p}`)));
+          if (ords) for (const u of pathUnits.get(p)!) record.push([u, ords.get(`p:${p}`)!]);
+        }
+      }
+      const superseded = new Set([...totalBy].filter(([p, n]) => skippedBy.get(p) === n).map(([p]) => p));
+      const affected = affectedAll.filter((p) => !superseded.has(p));
+
+      if (applyFps.length || applyPaths.length) await d.store.update((s) => {
         const local = localPathsOf(s);
         // materialise GitHub-seeded state first, so unchecking ONE change of a seeded file keeps the others checked
         for (const p of affected) {
@@ -1202,10 +1261,11 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
           if (want) s.viewedChanges[fp] = s.viewedChanges[fp] ?? { path, at };
           else delete s.viewedChanges[fp];
         };
-        for (const fp of fps) set(fp, owner.get(fp)!);
-        for (const p of paths) {
+        for (const fp of applyFps) set(fp, owner.get(fp)!);
+        for (const p of applyPaths) {
           const hs = d.index.get(p)?.hunks ?? [];
-          if (hs.length) for (const h of hs) set(h.fingerprint!, p);
+          const mine = new Set(pathUnits.get(p));
+          if (hs.length) for (const h of hs) { if (mine.has(`f:${h.fingerprint!}`)) set(h.fingerprint!, p); }
           else s.viewed[p] = want;
         }
         // remember the explicit file-level outcome so a failed GitHub sync can never re-seed a change the user unchecked
@@ -1216,6 +1276,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         }
       });
 
+      for (const [unit, key] of record) seen.set(unit, key);
       const st = d.store.read();
       const local = localPathsOf(st);
       const results: ViewedFileResult[] = [];
@@ -1245,9 +1306,10 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         for (const x of flips) if (!failed.has(x.path)) d.viewedStates?.set(x.path, x.viewed ? "VIEWED" : "UNVIEWED");
       }
       if (aborted) throw aborted;
-      for (const p of affected) {
+      for (const p of affectedAll) {
         const syncError = failed.get(p);
-        results.push({ path: p, viewed: models.get(p)!.viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}) });
+        const viewed = models.get(p)?.viewed ?? fileModel(d, st, d.files.find((x) => x.filename === p)!, local).viewed;
+        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(superseded.has(p) ? { superseded: true } : {}) });
       }
       const all = d.files.map((f) => fileModel(d, st, f, local));
       const resp: ViewedResponse = { files: results, progress: progressOf(all), ...(d.dryRun ? { dryRun: true } : {}) };

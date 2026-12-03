@@ -329,6 +329,13 @@ export interface ViewedRequest {
   fingerprints?: string[];
   paths?: string[];
   viewed: boolean;
+  /**
+   * Ordering keys, one per entry: `f:<fingerprint>` / `p:<path>` -> a positive integer that grows with the time the intent was made in
+   * this browser (a page keeps them monotonic across page loads). The server keeps, per review, the newest key it applied for each change
+   * (or file without changes) and IGNORES an entry whose key is not newer, so replays are harmless and arrival order across
+   * connections does not matter. Absent = unordered (always applied; in-process callers).
+   */
+  ords?: Record<string, number>;
 }
 export interface ViewedFileResult {
   path: string;
@@ -336,6 +343,8 @@ export interface ViewedFileResult {
   viewed: boolean;
   githubViewed: GithubViewedState | null;
   syncError?: string;
+  /** Every entry of this request for this file was older than what the server already has: ignored, not an error. */
+  superseded?: boolean;
 }
 export interface ViewedResponse {
   files: ViewedFileResult[];

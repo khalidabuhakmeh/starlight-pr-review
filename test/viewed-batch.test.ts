@@ -106,7 +106,7 @@ describe("GitHubClient.setFilesViewed", () => {
     }
   });
   it("fails closed: an error whose path is not an alias of this chunk fails the whole chunk", async () => {
-    for (const path of [["m99"], ["m2"], ["other"], [], undefined, [0]]) {
+    for (const path of [["m99"], ["m2"], ["m00"], ["m01"], ["m1x"], ["M0"], ["m-1"], ["other"], [], undefined, [0]]) {
       const { client } = mkClient(fakeGithub(() => ({ data: { m0: { pullRequest: { id: "x" } }, m1: { pullRequest: { id: "x" } } }, errors: [{ message: "stray", ...(path ? { path } : {}) }] })));
       const { failed } = await client.setFilesViewed([{ path: "a", viewed: true }, { path: "b", viewed: true }]);
       expect([...failed.keys()], JSON.stringify(path)).toEqual(["a", "b"]);
@@ -173,8 +173,8 @@ class Fake {
     }
   }
 }
-/** Drains the microtask queue: everything here is promise-based (no timers, no I/O waits), so this is deterministic. */
-const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+/** Barrier: resolves once every promise-only continuation has run (all of this is promise-based, no timers or I/O), i.e. when each request is parked at its next real wait. Not a time-based wait. */
+const settle = () => new Promise<void>((r) => setImmediate(r));
 const N = 10;
 const M = 120;
 const names = Array.from({ length: M }, (_, i) => `src/content/docs/f${i}.md`);
@@ -195,6 +195,82 @@ function build(opts: { dryRun?: boolean; heads?: { pr: string }; gh?: ReturnType
   registerApi(fake as any, { root, contentPrefix: "src/content/docs/", loadDeps: async () => deps });
   return { fake, deps, gh, client, heads, post: (b: object) => fake.call("POST /viewed", b) };
 }
+
+describe("POST /viewed ordered intents (ords)", () => {
+  const key = (n: string) => `p:${n}`;
+  it("an unmark that arrives BEFORE its earlier mark ends with the later intent's state; the late mark is superseded and touches nothing", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    t.gh.calls.length = 0;
+    const unmark = await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: 200 } });
+    expect(unmark.status).toBe(200);
+    const mark = await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 100 } }); // made earlier, arrives later
+    expect(mark.status).toBe(200);
+    expect((mark.body as ViewedResponse).files[0]).toMatchObject({ path: names[0], viewed: false, superseded: true });
+    expect(t.gh.mutations()).toHaveLength(0); // nothing to sync: it was never marked
+    expect(t.deps.store.read().viewedChanges).toEqual({});
+  });
+  it("mark then unmark in order still applies both (the mark reaches GitHub, then the unmark)", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    t.gh.calls.length = 0;
+    await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 100 } });
+    const r = await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: 200 } });
+    expect((r.body as ViewedResponse).files[0]).toMatchObject({ viewed: false, githubViewed: "UNVIEWED" });
+    expect(t.gh.mutations().map((m) => /unmark/.test(m.query!))).toEqual([false, true]);
+  });
+  it("a replay of an already applied intent is a no-op: no write, no GitHub call, reported superseded", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const body = { paths: [names[0]!, names[1]!], viewed: true, ords: { [key(names[0]!)]: 100, [key(names[1]!)]: 101 } };
+    await t.post(body);
+    const stored = JSON.stringify(t.deps.store.read());
+    t.gh.calls.length = 0;
+    const r = (await t.post(body)).body as ViewedResponse;
+    expect(r.files.every((f) => f.superseded && f.viewed)).toBe(true);
+    expect(t.gh.mutations()).toHaveLength(0);
+    expect(JSON.stringify(t.deps.store.read())).toBe(stored);
+  });
+  it("keys are per change: an older key on one change is skipped while a newer one on another applies, in the same request", async () => {
+    const t = build();
+    const fp = (n: number) => t.deps.index.get(names[n]!)!.hunks[0]!.fingerprint!;
+    await t.client.loadPullRequest();
+    await t.post({ fingerprints: [fp(0)], viewed: true, ords: { [`f:${fp(0)}`]: 500 } });
+    const r = (await t.post({ fingerprints: [fp(0), fp(1)], viewed: false, ords: { [`f:${fp(0)}`]: 400, [`f:${fp(1)}`]: 400 } })).body as ViewedResponse;
+    const [a, b] = r.files;
+    expect(a).toMatchObject({ path: names[0], viewed: true, superseded: true }); // 400 < 500: ignored
+    expect(b!.superseded).toBeUndefined(); // fp(1) was never seen
+  });
+  it("without ords the request is applied as before (unordered callers)", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    await t.post({ paths: [names[0]!], viewed: true });
+    const r = (await t.post({ paths: [names[0]!], viewed: false })).body as ViewedResponse;
+    expect(r.files[0]).toMatchObject({ viewed: false });
+  });
+  it("validates ords: object, one key per entry and no others, positive safe integers, not in the far future", async () => {
+    const t = build();
+    const p = names[0]!;
+    const bad = (ords: unknown) => t.post({ paths: [p], viewed: true, ords });
+    for (const ords of [null, [], "x", {}, { [key(p)]: "1" }, { [key(p)]: 0 }, { [key(p)]: -3 }, { [key(p)]: 1.5 }, { [key(p)]: Number.MAX_SAFE_INTEGER + 2 }, { [key(p)]: Date.now() + 10 * 86_400_000 }, { [key(p)]: 5, [key(names[1]!)]: 6 }, { [`f:${p}`]: 5 }]) {
+      expect((await bad(ords)).status, JSON.stringify(ords)).toBe(422);
+    }
+    expect((await bad({ [key(p)]: 5 })).status).toBe(200);
+  });
+  it("a head that moved still answers 409 for an ordered request; the key is not consumed", async () => {
+    const t = build({ heads: { pr: NEWER } });
+    const body = { paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 100 } };
+    expect((await t.post(body)).status).toBe(409);
+    t.heads.pr = HEAD;
+    expect((await t.post(body)).status).toBe(200); // the same intent applies once the head matches again
+  });
+  it("after a restart (empty map) the first intent per unit applies", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const r = (await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 1 } })).body as ViewedResponse;
+    expect(r.files[0]!.superseded).toBeUndefined();
+  });
+});
 
 describe("POST /viewed with batching", () => {
   it("10 files in one request: one head check + ONE mutation request (was 1 + 10)", async () => {
