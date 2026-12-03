@@ -5,6 +5,14 @@ All notable changes to this project are documented here, in the
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
+### Changed
+
+- Marking files viewed is faster. A burst of toggles goes to GitHub as one batched request: 10 files take about 1.4 s instead of 4.2 s.
+- Viewed toggles are kept until the server confirms them, even if you leave the page. The next page sends anything still pending. If another page or tab changed the same file in the meantime, you get a "not saved" notice and the current state. One change never silently replaces the other.
+- In the review drawer, the `old → new` line for a renamed file now uses the full row width. Each path is shortened with a real ellipsis, cut between whole characters. File names stay whole whenever they fit. The full paths are still in the tooltip and in the text screen readers announce.
+
 ## [0.2.0] - 2026-12-02
 
 ### Breaking
