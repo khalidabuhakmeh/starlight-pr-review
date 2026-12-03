@@ -13,8 +13,13 @@ export const changeKey = (path: string, hunkIndex: number) => `${path}\u0000${hu
 // ---- one geometry, shared by the spy and by every explicit navigation (j/k, a row click, "Show on page", the page a link lands on)
 /** The reading anchor sits this far down the space below the site's fixed header (0 = right under it, 1 = the bottom of the viewport). */
 export const ANCHOR_FRACTION = 0.22;
-/** Bottom edge of the site's fixed header (Starlight's `header.header`), in px; 0 when there is none. */
-export const siteHeaderBottom = (): number => Math.min(200, Math.max(0, document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0));
+/** Bottom edge of the site's fixed header in px; 0 when there is none. Looks at the header element (`header.header`, `.page > header`), else Starlight's `--sl-nav-height`. */
+export const siteHeaderBottom = (): number => {
+  const hb = document.querySelector("header.header, .page > header")?.getBoundingClientRect().bottom;
+  if (hb !== undefined) return Math.min(200, Math.max(0, hb));
+  const m = /^([\d.]+)(px|rem)$/.exec(getComputedStyle(document.documentElement).getPropertyValue("--sl-nav-height").trim());
+  return m ? Math.min(200, Number(m[1]) * (m[2] === "rem" ? 16 : 1)) : 0;
+};
 /** The reading anchor line, in px from the top of the viewport. */
 export const anchorY = (headerBottom: number = siteHeaderBottom(), vh: number = innerHeight): number => Math.round(headerBottom + ANCHOR_FRACTION * (vh - headerBottom));
 /** How far above the anchor a block's top is placed: its top lands just above the line, so the block spans it (a one-line block keeps half its height below). */
