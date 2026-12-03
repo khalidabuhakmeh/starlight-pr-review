@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { buildRepo } from "./helpers/git-fixture.js";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,32 +92,28 @@ describe("frontmatter alias bomb", () => {
   }, 3000);
 });
 
-describe("old side is read at the MERGE-BASE, not the base branch tip", () => {
-  const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+// Real git on Windows costs ~100-300 ms per spawn: a generous but bounded timeout so a real hang still fails.
+describe("old side is read at the MERGE-BASE, not the base branch tip", { timeout: 20_000 }, () => {
   it("main advances (changing the same frontmatter) after the feature diverged: keys reflect the PR's own change", async () => {
-    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "prr-mb-")));
-    git(cwd, "init", "-q", "-b", "main");
     const file = "src/content/docs/fx/p.md";
-    mkdirSync(join(cwd, "src/content/docs/fx"), { recursive: true });
-    const put = (fm: string) => writeFileSync(join(cwd, file), `---\n${fm}\n---\nbody\n`);
-    put("title: T\ndescription: d0\norder: 1");
-    git(cwd, "add", "-A");
-    git(cwd, "commit", "-qm", "base");
-    git(cwd, "checkout", "-qb", "feature");
-    put("title: T\ndescription: d1\norder: 1"); // the PR changes description only
-    git(cwd, "commit", "-qam", "feature");
-    git(cwd, "checkout", "-q", "main");
-    put("title: T2\nbanner: x\ndescription: d0\norder: 9"); // main moves on: title, a new key above, order (old line numbers shift)
-    git(cwd, "commit", "-qam", "main moved");
-    const tip = git(cwd, "rev-parse", "main");
-    const head = git(cwd, "rev-parse", "feature");
+    const put = (fm: string) => `---\n${fm}\n---\nbody\n`;
+    const atFeature = put("title: T\ndescription: d1\norder: 1"); // the PR changes description only
+    const atMoved = put("title: T2\nbanner: x\ndescription: d0\norder: 9"); // main moves on: title, a new key above, order (old line numbers shift)
+    const fx = buildRepo("prr-mb-", [
+      { id: "base", branch: "main", files: { [file]: put("title: T\ndescription: d0\norder: 1") } },
+      { id: "feature", branch: "feature", from: "base", files: { [file]: atFeature } },
+      { id: "moved", branch: "main", from: "base", files: { [file]: atMoved } },
+    ]);
+    const cwd = fx.dir;
+    const tip = fx.sha("moved");
+    const head = fx.sha("feature");
     const mb = await findMergeBase(cwd, [tip], head);
-    expect(mb).toBe(git(cwd, "rev-parse", "main~1"));
-    const patch = git(cwd, "diff", "-U1", mb!, head, "--", file);
+    expect(mb).toBe(fx.sha("base"));
+    const patch = execFileSync("git", ["diff", "-U1", mb!, head, "--", file], { cwd, encoding: "utf8" }).trim();
     const files: PrFile[] = [{ filename: file, status: "modified", additions: 1, deletions: 1, patchSource: "git", patch }];
     const read = mergeBaseReader(cwd, async () => mb);
-    const atTip = (p: string) => git(cwd, "show", `${tip}:${p}`);
-    const atHead = (p: string) => git(cwd, "show", `${head}:${p}`) + "\n";
+    const atTip = (_p: string) => atMoved.replace(/\n$/, "");
+    const atHead = (_p: string) => atFeature;
     const run = async (readOld: (p: string) => Promise<string>) => {
       const routes = new Map<string, RouteHandler>();
       const chan = { route: (m: string, p: string, h: RouteHandler) => void routes.set(`${m} ${p}`, h), status: () => ({ enabled: true }) };
@@ -185,28 +182,21 @@ describe("merge-base object ids", () => {
   });
 });
 
-describe("previousTitle is read at the merge-base", () => {
-  const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+// Real git on Windows costs ~100-300 ms per spawn: a generous but bounded timeout so a real hang still fails.
+describe("previousTitle is read at the merge-base", { timeout: 20_000 }, () => {
   it("main retitles the old file after the PR diverged: the title shown is the one at the merge-base", async () => {
-    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "prr-pt-")));
-    git(cwd, "init", "-q", "-b", "main");
-    const dir = join(cwd, "src/content/docs/fx");
-    mkdirSync(dir, { recursive: true });
     const OLD = `${P}fx/old-name.md`;
     const NEW = `${P}fx/new-name.md`;
-    writeFileSync(join(cwd, OLD), "---\ntitle: Title at merge-base\n---\nbody\n");
-    git(cwd, "add", "-A");
-    git(cwd, "commit", "-qm", "base");
-    git(cwd, "checkout", "-qb", "feature");
-    git(cwd, "mv", OLD, NEW);
-    writeFileSync(join(cwd, NEW), "---\ntitle: Brand new title\n---\nbody\n");
-    git(cwd, "add", "-A");
-    git(cwd, "commit", "-qm", "rename + retitle");
-    git(cwd, "checkout", "-q", "main");
-    writeFileSync(join(cwd, OLD), "---\ntitle: Title on the moved main\n---\nbody\n");
-    git(cwd, "commit", "-qam", "main retitles");
-    const tip = git(cwd, "rev-parse", "main");
-    const head = git(cwd, "rev-parse", "feature");
+    const atBase = "---\ntitle: Title at merge-base\n---\nbody\n";
+    const atNew = "---\ntitle: Brand new title\n---\nbody\n";
+    const fx = buildRepo("prr-pt-", [
+      { id: "base", branch: "main", files: { [OLD]: atBase } },
+      { id: "feature", branch: "feature", from: "base", deletes: [OLD], files: { [NEW]: atNew } },
+      { id: "moved", branch: "main", from: "base", files: { [OLD]: "---\ntitle: Title on the moved main\n---\nbody\n" } },
+    ]);
+    const cwd = fx.dir;
+    const tip = fx.sha("moved");
+    const head = fx.sha("feature");
     const mb = (await findMergeBase(cwd, [tip], head))!;
     const files: PrFile[] = [{ filename: NEW, previous_filename: OLD, status: "renamed", additions: 1, deletions: 1, patchSource: "api", patch: "@@ -1,3 +1,3 @@\n ---\n-title: Title at merge-base\n+title: Brand new title\n ---" }];
     const root = realpathSync(mkdtempSync(join(tmpdir(), "prr-pt2-")));
@@ -216,8 +206,8 @@ describe("previousTitle is read at the merge-base", () => {
       repo: { owner: "o", name: "r" }, pr: { number: 1, headRefOid: HEAD, baseRefName: "main", url: "u", labels: [], title: "T", author: "me" },
       viewer: "me", dryRun: false, viewedStates: null, files, index: new HunkIndex(files), store: new StateStore({ root, repo: "o/r", pr: 1 }),
       drift: new DriftGuard({ getLocalHead: async () => HEAD, getPrHead: async () => HEAD }), client: {} as any,
-      readSource: async () => git(cwd, "show", `${head}:${NEW}`) + "\n",
-      readBaseSource: async (p) => git(cwd, "show", `${tip}:${p}`) + "\n", // the moved base branch tip
+      readSource: async () => atNew,
+      readBaseSource: async () => "---\ntitle: Title on the moved main\n---\nbody\n", // the moved base branch tip
       ...(withMb ? { readMergeBaseSource: mergeBaseReader(cwd, async () => mb) } : {}),
     });
     const stateOf = async (deps: ApiDeps) => {

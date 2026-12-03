@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { buildRepo, type FxRepo } from "./helpers/git-fixture.js";
 import type { ApiState } from "../src/shared/api.js";
 import type { PrFile } from "../src/shared/types.js";
 import { registerApi, type ApiDeps } from "../src/server/api.js";
@@ -253,36 +254,33 @@ describe("lineReferences", () => {
   });
 });
 
-describe("createBlobAccess against a real git repo", () => {
-  const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+// Real git on Windows costs ~100-300 ms per spawn: a generous but bounded timeout so a real hang still fails.
+describe("createBlobAccess against a real git repo", { timeout: 20_000 }, () => {
+  // Built once (two git spawns); the assertions below only read from it.
+  let fx: FxRepo;
+  beforeAll(() => {
+    fx = buildRepo(
+      "prr-git-",
+      [
+        { id: "base", branch: "main", files: { "docs/images/p.png": Buffer.from([0, 1, 2, 255, 254, 0]), "docs/a.md": "x\n![p](./images/p.png)\n" } },
+        { id: "head", branch: "feature", from: "base", files: { "docs/images/p.png": Buffer.from([9, 8, 7, 0, 0, 0, 200]), "docs/b.mdx": "![](/docs/images/p.png)\nunrelated p.png2\n" } },
+        { id: "moved", branch: "main", from: "base", files: { "docs/main-only.txt": "m" } },
+      ],
+      { mkdirs: ["docs"] },
+    );
+  });
   it("reads bytes unchanged from head and merge-base, sizes, and finds references", async () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "prr-git-")));
-    git(dir, "init", "-q", "-b", "main");
-    mkdirSync(join(dir, "docs/images"), { recursive: true });
-    writeFileSync(join(dir, "docs/images/p.png"), Buffer.from([0, 1, 2, 255, 254, 0]));
-    writeFileSync(join(dir, "docs/a.md"), "x\n![p](./images/p.png)\n");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "base");
-    const base = git(dir, "rev-parse", "HEAD");
-    git(dir, "checkout", "-qb", "feature");
-    writeFileSync(join(dir, "docs/images/p.png"), Buffer.from([9, 8, 7, 0, 0, 0, 200]));
-    writeFileSync(join(dir, "docs/b.mdx"), "![](/docs/images/p.png)\nunrelated p.png2\n");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "head");
-    const head = git(dir, "rev-parse", "HEAD");
-    git(dir, "checkout", "-q", "main");
-    writeFileSync(join(dir, "docs/main-only.txt"), "m");
-    git(dir, "add", "-A");
-    git(dir, "commit", "-qm", "main moved");
-    const acc = createBlobAccess({ cwd: dir, headSha: head, mergeBase: async () => git(dir, "merge-base", "main", head) });
+    const dir = fx.dir;
+    const base = fx.sha("base");
+    const head = fx.sha("head");
+    const acc = createBlobAccess({ cwd: dir, headSha: head, mergeBase: async () => base });
     expect([...(await acc.read("head", "docs/images/p.png"))!]).toEqual([9, 8, 7, 0, 0, 0, 200]);
     expect([...(await acc.read("base", "docs/images/p.png"))!]).toEqual([0, 1, 2, 255, 254, 0]);
     expect(await acc.size("base", "docs/images/p.png")).toBe(6);
     expect(await acc.size("head", "docs/images/p.png")).toBe(7);
     expect(await acc.size("head", "docs/missing.png")).toBeNull();
     expect(await acc.size("base", "docs/b.mdx")).toBeNull(); // added later
-    expect(base).toBe(git(dir, "merge-base", "main", head)); // base side is the merge-base, not main's tip
-    expect(await acc.size("base", "docs/main-only.txt")).toBeNull();
+    expect(await acc.size("base", "docs/main-only.txt")).toBeNull(); // base side is the merge-base, not main's tip
     const refs = await acc.references("docs/images/p.png");
     expect(refs).toEqual([{ path: "docs/a.md", line: 2 }, { path: "docs/b.mdx", line: 1 }]);
     // run from a subdirectory (as the launcher does for astro/): paths are still repo-relative
@@ -292,5 +290,8 @@ describe("createBlobAccess against a real git repo", () => {
     const evil = createBlobAccess({ cwd: dir, headSha: "--output=/tmp/x", mergeBase: async () => "HEAD~1" });
     expect(await evil.size("head", "docs/a.md")).toBeNull();
     expect(await evil.read("base", "docs/a.md")).toBeNull();
+  });
+  it("the fixture's merge-base is the fork point, not main's tip", () => {
+    expect(execFileSync("git", ["merge-base", "main", fx.sha("head")], { cwd: fx.dir, encoding: "utf8" }).trim()).toBe(fx.sha("base"));
   });
 });
