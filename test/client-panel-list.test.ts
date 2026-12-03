@@ -134,7 +134,7 @@ describe("file list labels", () => {
         const mod = await import("../src/client/panel.js");
         expect(mod.graphemes("a🎉b")).toEqual(["a", "🎉", "b"]);
       } finally {
-        Intl.Segmenter = seg;
+        (Intl as any).Segmenter = seg;
       }
     });
   });
