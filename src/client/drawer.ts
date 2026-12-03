@@ -324,6 +324,14 @@ export class Drawer {
     });
     this.submitBtn.addEventListener("click", () => this.submitDlg.open());
     this.viewed.onError = (m) => this.flash(m, "err");
+    this.viewed.onUnsure = () => {
+      this.flash("Could not confirm that a change was saved. Showing the current state.", "err");
+      void this.reloadState();
+    };
+    this.viewed.onConflict = () => {
+      this.flash("A change was not saved: it was changed elsewhere in the meantime. Showing the current state.", "err");
+      void this.reloadState();
+    };
     this.viewed.onStale = (d) => {
       const s2 = this.state;
       if (!s2) return;
@@ -339,6 +347,7 @@ export class Drawer {
     this.drafts.subscribe(() => this.saveSoon());
     this.viewed.subscribe(() => this.saveSoon());
     window.addEventListener("pagehide", this.onHide);
+    window.addEventListener("pageshow", this.onShow);
     this.unKeys = installShortcuts(document, this.shadow, (k) => this.runShortcut(k));
     document.addEventListener("click", this.onPageClick, true);
     this.stopVariantWatch = clientAdapter().observeVariantChanges(this.onVersion);
@@ -525,12 +534,18 @@ export class Drawer {
   private saveSoon() {
     if (!this.alive) return;
     clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => this.alive && this.state && saveCache(this.state), 50);
+    this.saveTimer = window.setTimeout(() => this.alive && this.state && saveCache(this.viewed.confirmedView(this.state)), 50);
   }
+  /** Back/forward cache restore: what was queued or in flight may not have been saved. Send it again (observing the outcome), then revalidate. */
+  private onShow = (e: PageTransitionEvent) => {
+    if (!e.persisted || !this.alive) return;
+    void this.viewed.resync().then(() => { if (this.alive) void this.reloadState(); });
+  };
   /** Leaving the page: persist state and drawer scroll so the next page renders the drawer synchronously. */
   private onHide = () => {
     if (!this.alive) return;
-    if (this.state) saveCache(this.state);
+    this.viewed.flush(); // best effort (keepalive); the durable queue keeps every unconfirmed toggle either way. The cache holds only confirmed state
+    if (this.state) saveCache(this.viewed.confirmedView(this.state));
     try {
       session().setItem(SCROLL_KEY, String(this.bodyEl.scrollTop));
     } catch {
@@ -556,6 +571,7 @@ export class Drawer {
     this.viewer?.close();
     restoreScrollRestoration();
     window.removeEventListener("pagehide", this.onHide);
+    window.removeEventListener("pageshow", this.onShow);
     clearTimeout(this.saveTimer);
     clearPrefetch();
     this.bar.dispose();
@@ -738,6 +754,7 @@ export class Drawer {
       const moved = this.noteHead(fresh);
       if (this.state) Object.assign(this.state, fresh);
       else this.state = fresh;
+      this.viewed.overlay(this.state); // what the user did and the server has not answered yet stays shown
       setContentPrefix(fresh.contentPrefix);
       this.drafts.replaceAll(fresh.drafts);
       if (moved) this.renderAll(); // new hunks: rebuild the panel (and its open diffs) from them
@@ -1365,7 +1382,9 @@ export class Drawer {
       this.state = state;
       setContentPrefix(state.contentPrefix);
       this.fresh = true;
-      saveCache(state);
+      saveCache(this.viewed.confirmedView(state));
+      // intents a previous page left unconfirmed (it was closed or navigated away before the server answered): replay, then revalidate
+      void this.viewed.resume(state).then((r) => { if (r !== "none" && this.alive) void this.reloadState(); });
       if (changed) {
         this.drafts.replaceAll(state.drafts);
         this.renderAll();

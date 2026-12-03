@@ -19,6 +19,8 @@ import {
   type ThreadsResponse,
   type ViewedRequest,
   type ViewedResponse,
+  type ViewedStatusRequest,
+  type ViewedStatusResponse,
 } from "../shared/api.js";
 import type { ChannelStatus } from "../shared/types.js";
 import { mockState, mockThreads } from "./mock-state.js";
@@ -77,6 +79,8 @@ const bind = (s: ApiState): ApiState => {
 const prefixOf = (): string => (window as any).__PR_REVIEW__?.prefix ?? "/__pr-review";
 
 let bootP: Promise<Boot> | undefined;
+/** The bootstrap result once known, readable synchronously (a page that is going away cannot await). */
+let bootDone: Boot | undefined;
 /**
  * The secret is not in the page source: it comes from GET <prefix>/bootstrap (same-origin only, loopback only) and is
  * kept in memory. A failure (403 under --host, 404 when the API is absent) is not cached, so a later call retries.
@@ -105,7 +109,7 @@ function rawBootstrap(): Promise<Boot> {
       throw { status: res.status, error } satisfies ApiError;
     }
     const j = await res.json();
-    return { secret: String(j.secret), prefix: String(j.prefix ?? prefix) };
+    return (bootDone = { secret: String(j.secret), prefix: String(j.prefix ?? prefix) });
   })().catch((e) => {
     bootP = undefined;
     throw e;
@@ -152,6 +156,32 @@ async function call<T>(endpoint: string, query?: Record<string, string | number>
     throw { status: res.status, error: json.error ?? res.statusText, details: json.details } satisfies ApiError;
   }
   return json as T;
+}
+
+/**
+ * Fire-and-forget POST /viewed for a page that is going away (`keepalive` lets it outlive the page). Same secret and same page
+ * binding as every other write, so the server's gate, binding check and per-PR mutex apply unchanged. Returns false when it could not
+ * be sent (no bootstrap yet / no binding / mock mode).
+ */
+export function viewedKeepalive(req: ViewedRequest, onFail?: () => void): boolean {
+  if (isMock() || !bootDone || binding === undefined) return false;
+  const { secret, prefix } = bootDone;
+  try {
+    void fetch(prefix + "/viewed", {
+      method: "POST",
+      keepalive: true,
+      headers: { "x-pr-review-secret": secret, [BINDING_HEADER]: binding, "content-type": "application/json" },
+      body: JSON.stringify(req),
+    }).then(
+      (r) => {
+        if (r.status >= 500) onFail?.(); // 4xx (incl. 409 stale page) cannot be fixed by retrying
+      },
+      () => onFail?.(),
+    );
+  } catch {
+    return false; // synchronous rejection (TypeError): nothing was sent
+  }
+  return true;
 }
 
 let mem: ApiState | undefined;
@@ -251,6 +281,10 @@ export const api = {
       return { threadId, isResolved: resolved, changed: true, dryRun: true };
     }
     return call<ResolveResponse>(API.threadResolve, undefined, { threadId, resolved });
+  },
+  async viewedStatus(req: ViewedStatusRequest): Promise<ViewedStatusResponse> {
+    if (isMock()) return unsupported("viewed status");
+    return call<ViewedStatusResponse>(API.viewedStatus, undefined, req);
   },
   async viewed(req: ViewedRequest): Promise<ViewedResponse> {
     if (!isMock()) return call<ViewedResponse>(API.viewed, undefined, req);

@@ -6,6 +6,7 @@ import { ATTR_CODE_LINES, ATTR_HEADING_LINE, ATTR_LINES, ATTR_SRC } from "../sha
 import type { ApiHunk } from "../shared/api.js";
 import { setDirection, type Direction } from "./vt.js";
 import { session } from "./storage.js";
+import { flushViewed } from "./viewed-flush.js";
 
 export const GOTO_KEY = "pr-review:goto";
 export const CURSOR_KEY = "pr-review:cursor";
@@ -161,6 +162,7 @@ export async function goToSection(url: string, headingLine: number | null, isSta
 }
 
 function go(url: string) {
+  flushViewed(); // queued Viewed toggles must not die with this page
   location.assign(url);
 }
 

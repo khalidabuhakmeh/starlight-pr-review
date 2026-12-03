@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 /**
  * Review API (T1.8): implements shared/api.ts on top of the guarded channel.
  * Dependencies (repo/PR detection, files, GitHub client) are built lazily on first use and cached.
@@ -7,7 +8,7 @@ import { resolveServerAdapter } from "../adapters/defaults.js";
 import type { PrReviewAdapter } from "../adapters/types.js";
 import { createHash, randomUUID } from "node:crypto";
 import type {
-  ApiBinary, ApiFile, ApiReviewThread, ReplyRequest, ReplyResponse, ResolveRequest, ResolveResponse, ThreadsResponse, ApiHunk, ApiState, CheckoutStatus, GithubViewedState, MissingDraft, RepairResponse, StaleDraft, SubmitBlockedDetails, ViewedFileResult, ViewedProgress, ViewedRequest, ViewedResponse, ClassifyResponse, DiffResponse, ApiDiffHunk, CreateDraftRequest, CreateDraftResponse, DeleteDraftRequest, EnclosingResponse,
+  ApiBinary, ApiFile, ApiReviewThread, ReplyRequest, ReplyResponse, ResolveRequest, ResolveResponse, ThreadsResponse, ApiHunk, ApiState, CheckoutStatus, GithubViewedState, MissingDraft, RepairResponse, StaleDraft, SubmitBlockedDetails, ViewedFileResult, ViewedProgress, ViewedRequest, ViewedResponse, ViewedStatusRequest, ViewedStatusResponse, ClassifyResponse, DiffResponse, ApiDiffHunk, CreateDraftRequest, CreateDraftResponse, DeleteDraftRequest, EnclosingResponse,
   SourceResponse, SubmitRequest, SubmitResponse, UpdateDraftRequest, UpdateDraftResponse,
 } from "../shared/api.js";
 import { formatFileBody, formatLineBody, MAX_COMMENT_CHARS } from "../shared/format-body.js";
@@ -48,7 +49,7 @@ export interface ApiDeps {
   drift: DriftGuard;
   /** Watches for a branch switch; absent when the PR is pinned (PR_REVIEW_PR). */
   checkout?: SwitchWatcher;
-  client: Pick<GitHubClient, "getOrCreatePendingReview" | "addThread" | "updateComment" | "deleteComment" | "submit" | "findCommentByMarker" | "readPending" | "setFileViewed" | "listViewedStates" | "listThreads" | "addReply" | "setThreadResolved"> & { reviewId?: string };
+  client: Pick<GitHubClient, "getOrCreatePendingReview" | "addThread" | "updateComment" | "deleteComment" | "submit" | "findCommentByMarker" | "readPending" | "setFileViewed" | "setFilesViewed" | "listViewedStates" | "listThreads" | "addReply" | "setThreadResolved"> & { reviewId?: string };
   /** 64px avatar URLs (T1.19); "" / absent when unknown. */
   avatars?: { viewer?: string; author?: string };
   /** GitHub's per-file Viewed state, cached with the rest of the PR data and updated on every sync. null = unknown (read failed). */
@@ -241,6 +242,14 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     return r;
   };
   let submitting = false;
+  /** Viewed versions per unit, per review: optimistic concurrency for POST /viewed (see ViewedRequest.cas). */
+  const casStates = new WeakMap<object, { epoch: number; ver: Map<string, number>; applied: Map<string, Array<{ id: string; at: number }>>; tomb: Map<string, string[]> }>();
+  /** Per review (deps instance): a random epoch (a new server or a re-detected review gets a new one) and the version of every Viewed unit. */
+  const casOf = (d: object) => {
+    let c = casStates.get(d);
+    if (!c) casStates.set(d, (c = { epoch: randomInt(1, 2 ** 31 - 1), ver: new Map(), applied: new Map(), tomb: new Map() }));
+    return c;
+  };
 
   // ---- per-file source cache (PR head text never changes within one deps instance) ----
   const sourceCache = new WeakMap<object, Map<string, Promise<string>>>();
@@ -600,6 +609,8 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       reviewId: st.reviewId,
       rounds: st.rounds,
       progress: progressOf([...models.values()]),
+      viewedEpoch: casOf(d).epoch,
+      viewedVersions: Object.fromEntries([...casOf(d).ver].filter(([, v]) => v > 0)),
     };
   }
 
@@ -1171,21 +1182,110 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       throw new HttpError(422, "unknown fingerprint or path: not part of this PR", { unknownFingerprints: unknownFps, unknownPaths });
     }
     const want = b.viewed;
+    // Compare-and-set data (see ViewedRequest.cas), validated as input: an object with exactly one entry per unit this request touches (a
+    // change per fingerprint, every change of a path, or the file itself when it has no changes) and nothing else; every value
+    // { base: integer 0..2^31, epoch: integer 1..2^31, id: short token }.
+    const unitsOfPath = (p: string) => {
+      const hs = (d.index.get(p)?.hunks ?? []).map((h) => `f:${h.fingerprint!}`);
+      return hs.length ? hs : [`p:${p}`];
+    };
+    let cas: Map<string, { base: number; epoch: number; id: string; supersedes?: string[] }> | null = null;
+    if (b.cas !== undefined) {
+      const o = b.cas as unknown;
+      if (!o || typeof o !== "object" || Array.isArray(o)) throw new HttpError(422, "cas must be an object");
+      const wantUnits = new Set([...fps.map((x) => `f:${x}`), ...paths.flatMap(unitsOfPath)]);
+      cas = new Map();
+      for (const k of Object.keys(o)) {
+        const v = (o as Record<string, any>)[k];
+        if (!wantUnits.has(k)) throw new HttpError(422, "cas has a key that is not a unit of this request");
+        const int = (x: unknown, lo: number) => typeof x === "number" && Number.isSafeInteger(x) && x >= lo && x <= 2 ** 31;
+        const idOk = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(x);
+        if (!v || typeof v !== "object" || !int(v.base, 0) || !int(v.epoch, 1) || !idOk(v.id)) throw new HttpError(422, "cas entries must be { base, epoch, id }");
+        if (v.supersedes !== undefined) {
+          const sup = v.supersedes as unknown;
+          if (!Array.isArray(sup) || sup.length < 1 || sup.length > 8 || !sup.every(idOk) || new Set(sup).size !== sup.length || sup.includes(v.id)) {
+            throw new HttpError(422, "cas supersedes must be 1 to 8 distinct ids other than the entry's own");
+          }
+        }
+        if (Object.keys(v).some((x) => !["base", "epoch", "id", "supersedes"].includes(x))) throw new HttpError(422, "cas entries must be { base, epoch, id, supersedes? }");
+        cas.set(k, { base: v.base, epoch: v.epoch, id: v.id, ...(v.supersedes !== undefined ? { supersedes: v.supersedes } : {}) });
+      }
+      if (cas.size !== wantUnits.size) throw new HttpError(422, "cas must have one entry per unit");
+    }
 
     return exclusive(async () => { await current(d);
       // Checked here, after the mutex is acquired and immediately before the first write: a request that queued behind a slow
       // write must not act on a head verified before the wait. Viewed is not line-anchored, so local checkout drift is
       // irrelevant, but old fingerprints stay "known" after a push, so a newer remote head than the indexed one means
       // unseen changes could be marked Viewed on GitHub: 409 / 502 before any write.
-      const prHead = (await d.drift.check()).prHead;
-      if (!prHead) throw new HttpError(502, "Cannot verify the PR head on GitHub; nothing was changed");
-      if (!sameSha(prHead, d.pr.headRefOid)) {
-        throw new HttpError(409, "The PR was updated since this review was loaded. Reload (npm run review -- <n> --refresh); nothing was marked.", { reason: "pr-updated", indexedHead: d.pr.headRefOid, prHead });
-      }
-      const affected = [...new Set([...fps.map((x) => owner.get(x)!), ...paths])];
+      const verifyHead = async () => {
+        const prHead = (await d.drift.check()).prHead;
+        if (!prHead) throw new HttpError(502, "Cannot verify the PR head on GitHub; nothing was changed");
+        if (!sameSha(prHead, d.pr.headRefOid)) {
+          throw new HttpError(409, "The PR was updated since this review was loaded. Reload (npm run review -- <n> --refresh); nothing was marked.", { reason: "pr-updated", indexedHead: d.pr.headRefOid, prHead });
+        }
+      };
+      await verifyHead();
+      const affectedAll = [...new Set([...fps.map((x) => owner.get(x)!), ...paths])];
       const at = opts.now ? localIso(opts.now()) : localIso();
 
-      await d.store.update((s) => {
+      // Optimistic concurrency (compare-and-set), decided here inside the mutex. Every Viewed unit has a server-side version that grows by
+      // one with each applied write. An intent carries the version and epoch the client last saw plus a unique id. It is applied only when the
+      // epoch is this server's and the base equals the unit's current version. An id this server already applied is a replay: acknowledged,
+      // not applied again. Anything else is a CONFLICT: nothing is written, the page is told, the current version comes back. No client
+      // clock is involved, so delayed or reordered requests can never win over a newer write.
+      const cs = casOf(d);
+      const conflicts = new Set<string>();
+      const dupAt = new Map<string, number>(); // replayed ids: the version each was applied at
+      const badUnits = new Set<string>(); // conflicting or cancelled units: no version is handed out for them
+      const cancelled = new Set<string>(); // paths with an entry whose id was cancelled by a newer intent (it never applied and never will)
+      const tombstones: Array<[string, string]> = []; // [unit, id]: recorded together with the write that cancels it
+      const verdict = (unit: string, path: string): "apply" | "dup" | "conflict" | "cancelled" => {
+        if (!cas) return "apply";
+        const c = cas.get(unit)!;
+        if (c.epoch !== cs.epoch) return conflicts.add(path), badUnits.add(unit), "conflict";
+        if (cs.tomb.get(unit)?.includes(c.id)) return cancelled.add(path), badUnits.add(unit), "cancelled"; // superseded before it ever arrived: writes nothing
+        const was = cs.applied.get(unit)?.find((x) => x.id === c.id);
+        if (was) return dupAt.set(unit, was.at), "dup";
+        // Every listed earlier request this server has NOT applied (lost, or still on its way) never will be: expect the version without each of
+        // them, and cancel them together with this write.
+        const unapplied = (c.supersedes ?? []).filter((x) => !cs.applied.get(unit)?.some((a) => a.id === x));
+        if ((cs.ver.get(unit) ?? 0) !== c.base - unapplied.length) return conflicts.add(path), badUnits.add(unit), "conflict";
+        for (const x of unapplied) if (!cs.tomb.get(unit)?.includes(x)) tombstones.push([unit, x]);
+        return "apply";
+      };
+      const applyFps: string[] = [];
+      const applyPaths: string[] = [];
+      const record: string[] = []; // units that were applied: their version grows after the write succeeded
+      const skippedBy = new Map<string, number>();
+      const totalBy = new Map<string, number>();
+      const tally = (p: string, ok: boolean) => {
+        totalBy.set(p, (totalBy.get(p) ?? 0) + 1);
+        if (!ok) skippedBy.set(p, (skippedBy.get(p) ?? 0) + 1);
+      };
+      for (const fp of fps) {
+        const ok = verdict(`f:${fp}`, owner.get(fp)!) === "apply";
+        tally(owner.get(fp)!, ok);
+        if (ok) {
+          applyFps.push(fp);
+          record.push(`f:${fp}`);
+        }
+      }
+      const pathUnits = new Map<string, string[]>(); // path entry -> the units it applies to (hunk fingerprints, or itself)
+      for (const p of paths) {
+        const units = unitsOfPath(p);
+        const okUnits = units.filter((u) => verdict(u, p) === "apply");
+        tally(p, okUnits.length > 0);
+        if (okUnits.length) {
+          applyPaths.push(p);
+          pathUnits.set(p, okUnits);
+          record.push(...okUnits);
+        }
+      }
+      const superseded = new Set([...totalBy].filter(([p, n]) => skippedBy.get(p) === n).map(([p]) => p));
+      const affected = affectedAll.filter((p) => !superseded.has(p));
+
+      if (applyFps.length || applyPaths.length) await d.store.update((s) => {
         const local = localPathsOf(s);
         // materialise GitHub-seeded state first, so unchecking ONE change of a seeded file keeps the others checked
         for (const p of affected) {
@@ -1199,10 +1299,11 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
           if (want) s.viewedChanges[fp] = s.viewedChanges[fp] ?? { path, at };
           else delete s.viewedChanges[fp];
         };
-        for (const fp of fps) set(fp, owner.get(fp)!);
-        for (const p of paths) {
+        for (const fp of applyFps) set(fp, owner.get(fp)!);
+        for (const p of applyPaths) {
           const hs = d.index.get(p)?.hunks ?? [];
-          if (hs.length) for (const h of hs) set(h.fingerprint!, p);
+          const mine = new Set(pathUnits.get(p));
+          if (hs.length) for (const h of hs) { if (mine.has(`f:${h.fingerprint!}`)) set(h.fingerprint!, p); }
           else s.viewed[p] = want;
         }
         // remember the explicit file-level outcome so a failed GitHub sync can never re-seed a change the user unchecked
@@ -1213,30 +1314,96 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         }
       });
 
+      for (const unit of record) {
+        const after = (cs.ver.get(unit) ?? 0) + 1;
+        cs.ver.set(unit, after);
+        if (cas) cs.applied.set(unit, [...(cs.applied.get(unit) ?? []), { id: cas.get(unit)!.id, at: after }].slice(-8)); // remember the version it applied AT
+      }
+      // tombstones only for writes that really happened (a conflicting request cancels nothing); bounded
+      for (const [unit, id] of tombstones) {
+        if (!record.includes(unit)) continue;
+        cs.tomb.set(unit, [...(cs.tomb.get(unit) ?? []), id].slice(-16));
+      }
       const st = d.store.read();
       const local = localPathsOf(st);
       const results: ViewedFileResult[] = [];
-      for (const p of affected) {
-        const f = d.files.find((x) => x.filename === p)!;
-        const m = fileModel(d, st, f, local);
+      // GitHub only has per-file Viewed: sync on transitions only (no redundant calls). All transitions of this request go out
+      // as ONE GraphQL request (aliased mutations); failures come back per file, local state is kept either way.
+      const models = new Map(affected.map((p) => [p, fileModel(d, st, d.files.find((x) => x.filename === p)!, local)] as const));
+      const flips = affected.flatMap((p) => {
+        const m = models.get(p)!;
         const gh = d.viewedStates?.get(p) ?? null;
-        let syncError: string | undefined;
-        // GitHub only has per-file Viewed: sync on transitions only (no redundant calls)
-        const needMark = m.viewed && gh !== "VIEWED";
-        const needUnmark = !m.viewed && gh === "VIEWED";
-        if (needMark || needUnmark) {
-          try {
-            await d.client.setFileViewed(p, needMark);
-            d.viewedStates?.set(p, needMark ? "VIEWED" : "UNVIEWED");
-          } catch (e) {
-            syncError = mapGitHubError(e).message; // local state is kept
-          }
+        return (m.viewed && gh !== "VIEWED") || (!m.viewed && gh === "VIEWED") ? [{ path: p, viewed: m.viewed }] : [];
+      });
+      let failed = new Map<string, string>();
+      let aborted: unknown;
+      if (flips.length) {
+        try {
+          // The head was verified just above (chunk 0). Every further chunk (more than 50 files) re-checks the head AND that this
+          // request still belongs to the active review, inside the mutex, before it is sent. A failed check stops the batch: chunks
+          // already sent keep their outcome, unsent files come back failed, and the 409 is then answered below.
+          ({ failed, aborted } = await d.client.setFilesViewed(flips, async () => {
+            await current(d);
+            await verifyHead();
+          }));
+        } catch (e) {
+          const msg = mapGitHubError(e).message;
+          failed = new Map(flips.map((x) => [x.path, msg]));
         }
-        results.push({ path: p, viewed: m.viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}) });
+        for (const x of flips) if (!failed.has(x.path)) d.viewedStates?.set(x.path, x.viewed ? "VIEWED" : "UNVIEWED");
+      }
+      if (aborted) throw aborted;
+      for (const p of affectedAll) {
+        const syncError = failed.get(p);
+        const viewed = models.get(p)?.viewed ?? fileModel(d, st, d.files.find((x) => x.filename === p)!, local).viewed;
+        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(conflicts.has(p) ? { conflict: true } : {}), ...(cancelled.has(p) ? { cancelled: true } : {}) });
       }
       const all = d.files.map((f) => fileModel(d, st, f, local));
-      const resp: ViewedResponse = { files: results, progress: progressOf(all), ...(d.dryRun ? { dryRun: true } : {}) };
+      const touched = new Set([...fps.map((x) => `f:${x}`), ...paths.flatMap(unitsOfPath)]);
+      const versions: Record<string, number> = {};
+      // A version is handed out only where it is THIS request's own outcome: the version right after its write, or, for a replay, the version
+      // that id applied at (never the current one: a newer version means someone else wrote since). Conflicting and cancelled units get none,
+      // so the page can never take a base from a response that does not confirm its own write.
+      for (const u of touched) if (!badUnits.has(u)) versions[u] = dupAt.get(u) ?? cs.ver.get(u) ?? 0;
+      const resp: ViewedResponse = { files: results, progress: progressOf(all), epoch: cs.epoch, versions, ...(d.dryRun ? { dryRun: true } : {}) };
       return { body: resp };
+    });
+  });
+
+  /**
+   * What happened to intents whose answer was lost: for each { unit, id }, whether this server APPLIED the id, CANCELLED it (a newer intent
+   * superseded it before it arrived) or has not seen it, plus the unit's current version. Read-only, but it runs behind the write mutex so
+   * it sees every request that arrived before it. Same auth and page binding as every other route.
+   */
+  route("POST /viewed/status", async ({ body }) => {
+    const d = await deps();
+    const b = obj(body) as Partial<ViewedStatusRequest>;
+    if (!Array.isArray(b.queries) || !b.queries.length || b.queries.length > 500) throw new HttpError(422, "queries must be a non-empty array (at most 500)");
+    const known = new Set<string>();
+    for (const f of d.files) {
+      const hs = d.index.get(f.filename)?.hunks ?? [];
+      if (hs.length) hs.forEach((h) => known.add(`f:${h.fingerprint!}`));
+      else known.add(`p:${f.filename}`);
+    }
+    const seenUnits = new Set<string>();
+    for (const q of b.queries) {
+      if (!q || typeof q !== "object" || typeof q.unit !== "string" || !known.has(q.unit)) throw new HttpError(422, "unknown unit: not part of this PR");
+      if (typeof q.id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(q.id)) throw new HttpError(422, "id must be a token of 8 to 64 letters, digits, - or _");
+      if (seenUnits.has(q.unit)) throw new HttpError(422, "one query per unit");
+      seenUnits.add(q.unit);
+    }
+    return exclusive(async () => {
+      await current(d);
+      const cs = casOf(d);
+      const units: ViewedStatusResponse["units"] = {};
+      for (const q of b.queries!) {
+        units[q.unit] = {
+          state: cs.tomb.get(q.unit)?.includes(q.id) ? "cancelled" : cs.applied.get(q.unit)?.some((x) => x.id === q.id) ? "applied" : "unapplied",
+          version: cs.ver.get(q.unit) ?? 0,
+          ...(cs.applied.get(q.unit)?.find((x) => x.id === q.id) ? { appliedAt: cs.applied.get(q.unit)!.find((x) => x.id === q.id)!.at } : {}),
+        };
+      }
+      return { body: { epoch: cs.epoch, units } satisfies ViewedStatusResponse };
     });
   });
 

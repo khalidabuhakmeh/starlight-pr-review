@@ -112,6 +112,9 @@ export interface ReloadRequiredDetails {
 }
 
 export interface ApiState {
+  /** The server's Viewed epoch and the version of every Viewed unit that was ever written (see ViewedRequest.cas). Absent in mock mode. */
+  viewedEpoch?: number;
+  viewedVersions?: Record<string, number>;
   /** The PR this data is for ("owner/name#n"). The page keeps it and sends it back in BINDING_HEADER. */
   binding: string;
   status: ChannelStatus;
@@ -325,10 +328,38 @@ export interface RepairResponse {
  * Local state is updated first; GitHub's per-file Viewed is synced only on transitions (all changes viewed -> mark,
  * not all viewed while VIEWED -> unmark). A GitHub failure keeps the local state and is reported per file in `syncError`.
  */
+export interface ViewedCas {
+  base: number;
+  epoch: number;
+  id: string;
+  /**
+   * The ids of the earlier requests for this unit that were still unanswered when this intent was queued behind them (the one in flight, and
+   * what that one itself superseded), newest first. `base` is the version expected AFTER all of them applied. Each listed id the server has
+   * NOT applied never will be: it is cancelled (a tombstone) and the expected version drops by one for each, so the write applies on
+   * `base - (number not applied)`. A cancelled id that arrives later writes nothing.
+   */
+  supersedes?: string[];
+}
+/** POST /viewed/status: did the server apply these intents (answers were lost)? */
+export interface ViewedStatusRequest {
+  queries: Array<{ unit: string; id: string }>;
+}
+export interface ViewedStatusResponse {
+  epoch: number;
+  /** `version` is the unit's CURRENT version; `appliedAt` (applied ids only) the version right after that intent applied. They differ when another write came in between. */
+  units: Record<string, { state: "applied" | "cancelled" | "unapplied"; version: number; appliedAt?: number }>;
+}
 export interface ViewedRequest {
   fingerprints?: string[];
   paths?: string[];
   viewed: boolean;
+  /**
+   * Compare-and-set data, one entry per unit the request touches (`f:<fingerprint>` per change, `p:<path>` for a file without changes; a path
+   * entry lists every change of that path). `base` is the unit's version the client last saw, `epoch` the server epoch it saw it in, `id` a
+   * unique token for the intent. The server applies a unit only when epoch and base match its own (or the id was already applied: a replay);
+   * otherwise it reports a `conflict` and writes nothing. Absent = unconditional (in-process callers).
+   */
+  cas?: Record<string, ViewedCas>;
 }
 export interface ViewedFileResult {
   path: string;
@@ -336,10 +367,17 @@ export interface ViewedFileResult {
   viewed: boolean;
   githubViewed: GithubViewedState | null;
   syncError?: string;
+  /** At least one change of this file was NOT applied because the server's version differed from the one the client based the write on (someone or something wrote it since). The toggle did not stick: the client must show the server's state. A replay of an already applied intent is not a conflict. */
+  conflict?: boolean;
+  /** An entry of this request was cancelled: a newer intent superseded it before it arrived. Nothing was written. */
+  cancelled?: boolean;
 }
 export interface ViewedResponse {
   files: ViewedFileResult[];
   progress: ViewedProgress;
+  /** The server epoch and, for every unit this request applied (or replayed), the version right after that write. Conflicting and cancelled units get none. */
+  epoch?: number;
+  versions?: Record<string, number>;
   dryRun?: boolean;
 }
 
@@ -466,6 +504,8 @@ export const API = {
   redetect: "POST /redetect",
   /** ViewedRequest -> ViewedResponse. No drift check (viewed state is not anchored to lines). */
   viewed: "POST /viewed",
+  /** ViewedStatusRequest -> ViewedStatusResponse. Whether the server applied / cancelled given intent ids (after a lost answer). */
+  viewedStatus: "POST /viewed/status",
   /** ?refresh=1 -> ThreadsResponse. Cached in memory; deliberately not part of /state. */
   threads: "GET /threads",
   /** ReplyRequest -> ReplyResponse. Drafts of kind "reply" are updated/deleted with /drafts/update and /drafts/delete. No drift check. */

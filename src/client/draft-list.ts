@@ -5,6 +5,7 @@ import { askInline } from "./confirm.js";
 import { button, h } from "./dom.js";
 import { locLabel, rangeLabel, shortPath, type Ctx } from "./ctx.js";
 import { findTarget, normPath } from "./nav.js";
+import { flushViewed } from "./viewed-flush.js";
 import type { Composer } from "./composer.js";
 
 export class DraftList {
@@ -31,14 +32,20 @@ export class DraftList {
     if (!f) return;
     if (d.startLine < 1) {
       // a whole-file comment has no line: open the file's page, or the diff for a file that is not a page
-      if (f.url && normPath(f.url) !== normPath(location.pathname)) location.assign(f.url);
+      if (f.url && normPath(f.url) !== normPath(location.pathname)) {
+        flushViewed();
+        location.assign(f.url);
+      }
       else if (!f.url) window.open(f.diffUrl, "_blank", "noopener,noreferrer");
       return;
     }
     if (!f.url) return;
     if (normPath(f.url) === normPath(location.pathname)) {
       this.ctx.showTarget(findTarget(document, d.path, { newStart: d.startLine, newEnd: d.endLine, removed: [] }));
-    } else location.assign(f.url);
+    } else {
+      flushViewed();
+      location.assign(f.url);
+    }
   }
 
   private async act(d: Draft, fn: () => Promise<unknown>, okMsg?: string) {

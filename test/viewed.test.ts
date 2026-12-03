@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withBatch } from "./helpers/viewed-fake.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiState, ViewedResponse } from "../src/shared/api.js";
 import type { PrFile } from "../src/shared/types.js";
@@ -104,11 +105,11 @@ describe("viewed buckets API", () => {
 
   const build = (gh: Record<string, "VIEWED" | "UNVIEWED" | "DISMISSED"> = {}) => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "prr-viewed-")));
-    client = {
+    client = withBatch({
       setFileViewed: vi.fn(async () => undefined),
       listViewedStates: vi.fn(async () => new Map()),
       getOrCreatePendingReview: vi.fn(), addThread: vi.fn(), updateComment: vi.fn(), deleteComment: vi.fn(), submit: vi.fn(), findCommentByMarker: vi.fn(), readPending: vi.fn(),
-    };
+    });
     deps = {
       repo: { owner: "o", name: "r" },
       pr: { number: 1, headRefOid: HEAD, baseRefName: "main", url: "u", labels: [], title: "T", author: "me" },

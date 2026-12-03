@@ -10,6 +10,8 @@ export function isGraphqlMutation(query: string): boolean {
   return /^\s*(?:#[^\n]*\n\s*)*mutation\b/.test(query);
 }
 export function mutationName(query: string): string {
+  const al = /^\s*mutation\b[^{]*\{\s*m\d+\s*:\s*(\w+)/.exec(query)?.[1];
+  if (al) return `${al}-batch`;
   return /^\s*mutation\b[^{]*\{\s*(\w+)/.exec(query)?.[1] ?? "mutation";
 }
 
@@ -75,7 +77,20 @@ export function stableKey(op: string, vars: unknown): string {
   return m ? m[1]! : short(op + text);
 }
 
+/** Aliased top-level fields of a batched mutation (`m0: markFileAsViewed(`), or [] for an ordinary single mutation. */
+export function aliasedFields(query: string): { alias: string; field: string }[] {
+  const body = query.slice(query.indexOf("{") + 1 || 0);
+  const out: { alias: string; field: string }[] = [];
+  const re = /\b(m\d+)\s*:\s*(\w+)\s*\(/g;
+  for (let m = re.exec(body); m; m = re.exec(body)) out.push({ alias: m[1]!, field: m[2]! });
+  return out;
+}
+
 export function syntheticGraphql(query: string, vars: Record<string, any> = {}, pr: string | number = 0) {
+  const aliased = aliasedFields(query);
+  if (aliased.length && aliased.every((a) => a.field === "markFileAsViewed" || a.field === "unmarkFileAsViewed")) {
+    return { data: Object.fromEntries(aliased.map((a) => [a.alias, { pullRequest: { id: vars.pr ?? "DRY_PR" } }])) };
+  }
   const op = mutationName(query);
   const input = vars.input ?? vars;
   const key = stableKey(op, vars);
