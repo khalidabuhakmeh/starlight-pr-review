@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 /**
  * Review API (T1.8): implements shared/api.ts on top of the guarded channel.
  * Dependencies (repo/PR detection, files, GitHub client) are built lazily on first use and cached.
@@ -241,8 +242,14 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     return r;
   };
   let submitting = false;
-  /** Newest applied Viewed ordering key per unit, per review (see POST /viewed). */
-  const lastOrd = new WeakMap<object, Map<string, number>>();
+  /** Viewed versions per unit, per review: optimistic concurrency for POST /viewed (see ViewedRequest.cas). */
+  const casStates = new WeakMap<object, { epoch: number; ver: Map<string, number>; applied: Map<string, string[]> }>();
+  /** Per review (deps instance): a random epoch (a new server or a re-detected review gets a new one) and the version of every Viewed unit. */
+  const casOf = (d: object) => {
+    let c = casStates.get(d);
+    if (!c) casStates.set(d, (c = { epoch: randomInt(1, 2 ** 31 - 1), ver: new Map(), applied: new Map() }));
+    return c;
+  };
 
   // ---- per-file source cache (PR head text never changes within one deps instance) ----
   const sourceCache = new WeakMap<object, Map<string, Promise<string>>>();
@@ -602,6 +609,8 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       reviewId: st.reviewId,
       rounds: st.rounds,
       progress: progressOf([...models.values()]),
+      viewedEpoch: casOf(d).epoch,
+      viewedVersions: Object.fromEntries([...casOf(d).ver].filter(([, v]) => v > 0)),
     };
   }
 
@@ -1173,23 +1182,29 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       throw new HttpError(422, "unknown fingerprint or path: not part of this PR", { unknownFingerprints: unknownFps, unknownPaths });
     }
     const want = b.viewed;
-    // Ordering keys (see ViewedRequest.ords): validated as input. One per entry, nothing else, positive safe integers that are not in
-    // more than a minute ahead (a huge key would silence every later intent of that change).
-    let ords: Map<string, number> | null = null;
-    if (b.ords !== undefined) {
-      const o = b.ords as unknown;
-      if (!o || typeof o !== "object" || Array.isArray(o)) throw new HttpError(422, "ords must be an object");
-      const want2 = new Set([...fps.map((x) => `f:${x}`), ...paths.map((x) => `p:${x}`)]);
-      const keys = Object.keys(o);
-      const limit = Date.now() + 60_000; // a small clock skew only: a key far ahead would silence every later ordinary key of that change
-      ords = new Map();
-      for (const k of keys) {
-        const v = (o as Record<string, unknown>)[k];
-        if (!want2.has(k)) throw new HttpError(422, "ords has a key that is not an entry of this request");
-        if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > limit) throw new HttpError(422, "ords values must be positive integers");
-        ords.set(k, v);
+    // Compare-and-set data (see ViewedRequest.cas), validated as input: an object with exactly one entry per unit this request touches (a
+    // change per fingerprint, every change of a path, or the file itself when it has no changes) and nothing else; every value
+    // { base: integer 0..2^31, epoch: integer 1..2^31, id: short token }.
+    const unitsOfPath = (p: string) => {
+      const hs = (d.index.get(p)?.hunks ?? []).map((h) => `f:${h.fingerprint!}`);
+      return hs.length ? hs : [`p:${p}`];
+    };
+    let cas: Map<string, { base: number; epoch: number; id: string }> | null = null;
+    if (b.cas !== undefined) {
+      const o = b.cas as unknown;
+      if (!o || typeof o !== "object" || Array.isArray(o)) throw new HttpError(422, "cas must be an object");
+      const wantUnits = new Set([...fps.map((x) => `f:${x}`), ...paths.flatMap(unitsOfPath)]);
+      cas = new Map();
+      for (const k of Object.keys(o)) {
+        const v = (o as Record<string, any>)[k];
+        if (!wantUnits.has(k)) throw new HttpError(422, "cas has a key that is not a unit of this request");
+        const int = (x: unknown, lo: number) => typeof x === "number" && Number.isSafeInteger(x) && x >= lo && x <= 2 ** 31;
+        if (!v || typeof v !== "object" || !int(v.base, 0) || !int(v.epoch, 1) || typeof v.id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(v.id)) {
+          throw new HttpError(422, "cas entries must be { base, epoch, id }");
+        }
+        cas.set(k, { base: v.base, epoch: v.epoch, id: v.id });
       }
-      if (want2.size !== ords.size) throw new HttpError(422, "ords must have one key per entry");
+      if (cas.size !== wantUnits.size) throw new HttpError(422, "cas must have one entry per unit");
     }
 
     return exclusive(async () => { await current(d);
@@ -1208,29 +1223,24 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       const affectedAll = [...new Set([...fps.map((x) => owner.get(x)!), ...paths])];
       const at = opts.now ? localIso(opts.now()) : localIso();
 
-      // Ordered intents: the newest key per change / per file without changes, kept in memory per review (per deps instance), read and
-      // written only here, inside the mutex. An entry whose key is not newer than the last applied one is skipped (a replay or an
-      // out-of-order arrival), reported as `superseded`, and never touches GitHub. After a restart the map is empty, so the first
-      // intent per unit applies: that is safe because the client only keeps the latest intent per unit and removes it once confirmed.
-      // The one thing a restart cannot catch is a stale duplicate delivered after it.
-      const seen = (lastOrd.get(d) ?? (lastOrd.set(d, new Map()), lastOrd.get(d)!));
-      // A stored key that is more than a few seconds AHEAD of this machine's clock cannot be a real earlier intent: the browser shares this
-      // clock (loopback), so it was made before the clock moved back. It is discarded, so the user's later action is not ignored.
-      const AHEAD = 5_000;
-      const nowMs = Date.now();
-      const olderPaths = new Set<string>(); // entries ignored because a NEWER intent was already applied (a real loss the page must show)
-      const okOrd = (unit: string, key: string, path: string) => {
-        if (!ords) return true;
-        let stored = seen.get(unit) ?? 0;
-        if (stored > nowMs + AHEAD) stored = 0;
-        const k = ords.get(key)!;
-        if (stored < k) return true;
-        if (stored > k) olderPaths.add(path); // equal = the same intent again (a replay): applied already, nothing lost
-        return false;
+      // Optimistic concurrency (compare-and-set), decided here inside the mutex. Every Viewed unit has a server-side version that grows by
+      // one with each applied write. An intent carries the version and epoch the client last saw plus a unique id. It is applied only when the
+      // epoch is this server's and the base equals the unit's current version. An id this server already applied is a replay: acknowledged,
+      // not applied again. Anything else is a CONFLICT: nothing is written, the page is told, the current version comes back. No client
+      // clock is involved, so delayed or reordered requests can never win over a newer write.
+      const cs = casOf(d);
+      const conflicts = new Set<string>();
+      const verdict = (unit: string, path: string): "apply" | "dup" | "conflict" => {
+        if (!cas) return "apply";
+        const c = cas.get(unit)!;
+        if (c.epoch !== cs.epoch) return conflicts.add(path), "conflict";
+        if (cs.applied.get(unit)?.includes(c.id)) return "dup";
+        if ((cs.ver.get(unit) ?? 0) === c.base) return "apply";
+        return conflicts.add(path), "conflict";
       };
       const applyFps: string[] = [];
       const applyPaths: string[] = [];
-      const record: Array<[string, number]> = [];
+      const record: string[] = []; // units that were applied: their version grows after the write succeeded
       const skippedBy = new Map<string, number>();
       const totalBy = new Map<string, number>();
       const tally = (p: string, ok: boolean) => {
@@ -1238,23 +1248,22 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         if (!ok) skippedBy.set(p, (skippedBy.get(p) ?? 0) + 1);
       };
       for (const fp of fps) {
-        const ok = okOrd(`f:${fp}`, `f:${fp}`, owner.get(fp)!);
+        const ok = verdict(`f:${fp}`, owner.get(fp)!) === "apply";
         tally(owner.get(fp)!, ok);
         if (ok) {
           applyFps.push(fp);
-          if (ords) record.push([`f:${fp}`, ords.get(`f:${fp}`)!]);
+          record.push(`f:${fp}`);
         }
       }
       const pathUnits = new Map<string, string[]>(); // path entry -> the units it applies to (hunk fingerprints, or itself)
       for (const p of paths) {
-        const hs = (d.index.get(p)?.hunks ?? []).map((h) => `f:${h.fingerprint!}`);
-        const units = hs.length ? hs : [`p:${p}`];
-        const ok = units.map((u) => okOrd(u, `p:${p}`, p)).some(Boolean);
-        tally(p, ok);
-        if (ok) {
+        const units = unitsOfPath(p);
+        const okUnits = units.filter((u) => verdict(u, p) === "apply");
+        tally(p, okUnits.length > 0);
+        if (okUnits.length) {
           applyPaths.push(p);
-          pathUnits.set(p, units.filter((u) => okOrd(u, `p:${p}`, p)));
-          if (ords) for (const u of pathUnits.get(p)!) record.push([u, ords.get(`p:${p}`)!]);
+          pathUnits.set(p, okUnits);
+          record.push(...okUnits);
         }
       }
       const superseded = new Set([...totalBy].filter(([p, n]) => skippedBy.get(p) === n).map(([p]) => p));
@@ -1289,7 +1298,10 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         }
       });
 
-      for (const [unit, key] of record) seen.set(unit, key);
+      for (const unit of record) {
+        cs.ver.set(unit, (cs.ver.get(unit) ?? 0) + 1);
+        if (cas) cs.applied.set(unit, [...(cs.applied.get(unit) ?? []), cas.get(unit)!.id].slice(-8));
+      }
       const st = d.store.read();
       const local = localPathsOf(st);
       const results: ViewedFileResult[] = [];
@@ -1322,10 +1334,13 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       for (const p of affectedAll) {
         const syncError = failed.get(p);
         const viewed = models.get(p)?.viewed ?? fileModel(d, st, d.files.find((x) => x.filename === p)!, local).viewed;
-        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(olderPaths.has(p) ? { superseded: true } : {}) });
+        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(conflicts.has(p) ? { conflict: true } : {}) });
       }
       const all = d.files.map((f) => fileModel(d, st, f, local));
-      const resp: ViewedResponse = { files: results, progress: progressOf(all), ...(d.dryRun ? { dryRun: true } : {}) };
+      const touched = new Set([...fps.map((x) => `f:${x}`), ...paths.flatMap(unitsOfPath)]);
+      const versions: Record<string, number> = {};
+      for (const u of touched) versions[u] = cs.ver.get(u) ?? 0;
+      const resp: ViewedResponse = { files: results, progress: progressOf(all), epoch: cs.epoch, versions, ...(d.dryRun ? { dryRun: true } : {}) };
       return { body: resp };
     });
   });

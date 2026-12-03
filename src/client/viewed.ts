@@ -16,35 +16,23 @@ import { session } from "./storage.js";
 import { computeProgress, mergeResults } from "./viewed-model.js";
 
 const QUEUE_KEY = "pr-review:viewed-queue";
-const ORD_KEY = "pr-review:viewed-ord";
 /** Encoded bytes one keepalive body may take, and what all keepalive bodies of a page together may take (the browser shares 64 KiB). */
 const KA_BODY = 16_000;
 const KA_TOTAL = 60_000;
 
-/** Ordering key for a new intent: grows with time and never goes backwards across page loads of this tab (kept in sessionStorage). */
-function nextOrd(): number {
-  let last = 0;
-  try {
-    last = Number(session().getItem(ORD_KEY)) || 0;
-  } catch {
-    /* none */
-  }
-  const now = Date.now();
-  // Monotonic within the tab. Only when the clock has visibly gone BACK (the stored key is more than 5 s ahead) is the key taken from the clock
-  // again, lower than the previous one: the server (same machine, same clock) recognises a stored key that far ahead as stale and discards it,
-  // so this later intent is applied, not ignored. Smaller rollbacks keep growing from `last`, which the server accepts (limit: now + 60 s).
-  const o = last > now + 5_000 ? now : Math.max(last + 1, now);
-  try {
-    session().setItem(ORD_KEY, String(o));
-  } catch {
-    /* ordering then relies on the clock alone */
-  }
-  return o;
+/** A unique token for one intent. The server remembers the ids it applied, so a replay of the same intent is recognised, not re-applied. */
+function newId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return Array.from({ length: 24 }, () => Math.floor(Math.random() * 36).toString(36)).join("");
 }
 
+/** One unconfirmed intent: the value, the version/epoch it is based on (the version the server must have when it applies), and its id. */
 interface Queued {
   v: boolean;
-  o: number;
+  base: number;
+  epoch: number;
+  id: string;
 }
 interface QueueGroup {
   binding: string | null;
@@ -72,19 +60,23 @@ export class ViewedStore {
   onError: (msg: string) => void = () => {};
   /** Called when the server says the PR moved on (409 reason "pr-updated"). */
   onStale: (d: { indexedHead?: string; prHead?: string }) => void = () => {};
-  /** Called when the server did NOT apply a toggle because a newer intent for the same change was already applied (the toggle did not stick). */
-  onSuperseded: (paths: string[]) => void = () => {};
+  /** Called when the server did NOT apply a toggle because the change had been written since the version this page based it on (the toggle did not stick). */
+  onConflict: (paths: string[]) => void = () => {};
 
   private seq = 0;
   /** Newest local intent per unit. */
-  private latest = new Map<Unit, { seq: number; viewed: boolean; ord: number }>();
+  private latest = new Map<Unit, { seq: number; viewed: boolean; id: string; base?: number; epoch?: number }>();
+  /** The request in flight, per unit: which intent it carries and the version it was based on. Per unit there is never more than one. */
+  private inflight = new Map<Unit, { seq: number; base: number }>();
+  /** Units of a request that failed with an UNKNOWN outcome (network error, 5xx): it may or may not have been applied. Maps to the base it was sent with. */
+  private doubt = new Map<Unit, number>();
+  /** Units whose newest intent must be sent even if it equals the value the server was last known to have (the server may have changed it in a request whose answer was lost). */
+  private unsure = new Set<Unit>();
   /** Units whose newest intent the server has confirmed (they stay in `confirmed` while a newer intent of another unit is still pending). */
   private acked = new Set<Unit>();
-  /** Every ordering key this page has created: its own entries in the shared queue may be replaced by its newer intent even when that key is lower (clock rollback). */
-  private myOrds = new Set<number>();
-  /** Newest key per unit this page has settled with the server (confirmed, or rolled back): what it may remove from the shared queue. */
-  private settled = new Map<Unit, number>();
-  /** Keepalive sends already made by this page (`unit:ord`), and their encoded bytes: the browser's budget is shared and not refilled. */
+  /** Every intent id this page created or replays: its entries in the shared queue are the ones it may replace or remove. */
+  private myIds = new Set<string>();
+  /** Keepalive sends already made by this page (`unit:id`), and their encoded bytes: the browser's budget is shared and not refilled. */
   private kaSent = new Set<string>();
   private kaBytes = 0;
   /** What the server is known to have per unit (captured before the first local flip). */
@@ -120,26 +112,26 @@ export class ViewedStore {
   /**
    * The page is going away (dispose, pagehide, navigation): TRY to send every intent the server has not confirmed, as keepalive requests.
    * This is best effort and never gives anything up: the durable queue (sessionStorage) keeps every intent until the server confirms it,
-   * and the next page load (or a bfcache restore) replays what is left. Intents carry ordering keys, so a duplicate, or a request that
-   * arrives out of order, is harmless on the server. Requests are limited by encoded size (KA_BODY each, KA_TOTAL together; the rest stays
+   * and the next page load (or a bfcache restore) replays what is left. Every intent carries the version it is based on and a unique id: the server
+   * applies it only if that version is still current, and recognises a replay by its id, so duplicates and late arrivals never overwrite newer data. Requests are limited by encoded size (KA_BODY each, KA_TOTAL together; the rest stays
    * queued) and are not sent when the write gate is closed or the page cannot send yet (bootstrap pending).
    */
   flush(): void {
     const s = this.getState();
     if (!s || this.blocked()) return;
-    const todo: Array<[Unit, { viewed: boolean; ord: number }]> = [];
+    const todo: Array<[Unit, { seq: number; viewed: boolean; id: string }]> = [];
     for (const u of this.unconfirmed()) {
       const l = this.latest.get(u)!;
-      if (!this.kaSent.has(`${u}:${l.ord}`)) todo.push([u, l]);
+      if (!this.kaSent.has(`${u}:${l.id}`)) todo.push([u, l]);
     }
-    todo.sort((x, y) => x[1].ord - y[1].ord);
+    todo.sort((x, y) => x[1].seq - y[1].seq);
     for (const value of [true, false]) {
       const mine = todo.filter(([, l]) => l.viewed === value);
       let i = 0;
       while (i < mine.length) {
         // The largest slice whose REAL encoded body (UTF-8 bytes) fits one keepalive body. An entry that cannot fit a body alone is never
         // sent by keepalive: it stays queued, unmarked, for the next page's normal replay.
-        const fits = (n: number) => bytesOf(this.build(s, mine.slice(i, i + n).map(([u]) => u), value)) <= KA_BODY;
+        const fits = (n: number) => bytesOf(this.build(s, mine.slice(i, i + n).map(([u]) => u), value, true)) <= KA_BODY;
         let lo = 0;
         let hi = Math.min(mine.length - i, 500);
         while (lo < hi) {
@@ -153,11 +145,11 @@ export class ViewedStore {
           continue;
         }
         const slice = mine.slice(i, i + n);
-        const body = this.build(s, slice.map(([u]) => u), value);
+        const body = this.build(s, slice.map(([u]) => u), value, true);
         const size = bytesOf(body);
         i += n;
         if (this.kaBytes + size > KA_TOTAL) return; // the page-wide budget is used up: the rest stays queued for the next page
-        const marks = slice.map(([u, l]) => `${u}:${l.ord}`);
+        const marks = slice.map(([u, l]) => `${u}:${l.id}`);
         let ok = false;
         try {
           // a rejected send (now or later) unmarks these intents again so a later flush or replay retries them
@@ -195,7 +187,7 @@ export class ViewedStore {
 
   /**
    * Called with a freshly loaded state: replay the intents a previous page left in the durable queue. They are applied optimistically and
-   * sent through the normal path with their ORIGINAL ordering keys. A queue made for another review or another head is dropped, never
+   * sent through the normal path with their ORIGINAL base version, epoch and id (a stale base is a visible conflict, never an overwrite). A queue made for another review or another head is dropped, never
    * re-targeted: for a moved head the existing "PR updated" notice is shown.
    */
   resume(s: ApiState): Promise<"none" | boolean> {
@@ -215,12 +207,13 @@ export class ViewedStore {
     for (const [u, it] of Object.entries(q.items)) {
       const cur = this.value(s, u);
       if (cur === undefined || cur === it.v) {
-        this.settled.set(u, Math.max(this.settled.get(u) ?? 0, it.o)); // gone from this PR, or the server already has it: nothing to replay
+        this.myIds.add(it.id); // gone from this PR, or the server already has it: nothing to replay, and this page may remove the entry
         continue;
       }
       if (!this.confirmed.has(u)) this.confirmed.set(u, cur);
       this.setLocal(s, u, it.v);
-      this.latest.set(u, { seq: ++this.seq, viewed: it.v, ord: it.o });
+      this.latest.set(u, { seq: ++this.seq, viewed: it.v, id: it.id, ...(it.epoch ? { base: it.base, epoch: it.epoch } : {}) });
+      this.myIds.add(it.id);
       this.acked.delete(u);
       this.pending.set(u, it.v);
       any = true;
@@ -248,7 +241,9 @@ export class ViewedStore {
         if (typeof g?.head !== "string" || !g.items || typeof g.items !== "object") continue;
         const items: Record<string, Queued> = {};
         for (const [u, it] of Object.entries(g.items)) {
-          if (/^[fp]:/.test(u) && typeof it?.v === "boolean" && Number.isSafeInteger(it.o) && it.o > 0) items[u] = { v: it.v, o: it.o };
+          if (/^[fp]:/.test(u) && typeof it?.v === "boolean" && Number.isSafeInteger(it.base) && it.base >= 0 && Number.isSafeInteger(it.epoch) && it.epoch >= 0 && typeof it.id === "string" && it.id.length >= 8) {
+            items[u] = { v: it.v, base: it.base, epoch: it.epoch, id: it.id };
+          }
         }
         groups.push({ binding: typeof g.binding === "string" ? g.binding : null, head: g.head, items });
       }
@@ -269,13 +264,31 @@ export class ViewedStore {
   private unconfirmed(): Unit[] {
     return [...this.confirmed.keys()].filter((u) => !this.acked.has(u) && this.latest.has(u));
   }
-  private settle(u: Unit, ord: number | undefined) {
-    if (ord) this.settled.set(u, Math.max(this.settled.get(u) ?? 0, ord));
+  private ver(s: ApiState, u: Unit): number {
+    return s.viewedVersions?.[u] ?? 0;
+  }
+  /**
+   * The compare-and-set data of a unit's newest intent. `base` is the version the server must have when it applies it: the one this page
+   * last saw (updated by every response, so intents sent one after the other never conflict with each other). `predicted` (flush, durable
+   * queue) is for an intent that waits behind a request in flight for the same unit: that request, if applied, raises the version by one.
+   * null = the state carries no versions (mock mode): the request is unconditional.
+   */
+  private entry(s: ApiState, u: Unit, predicted = false): { base: number; epoch: number; id: string } | null {
+    const l = this.latest.get(u);
+    if (!l) return null;
+    const epoch = l.epoch ?? s.viewedEpoch;
+    if (epoch === undefined) return null;
+    let base = l.base ?? this.ver(s, u);
+    if (predicted && l.base === undefined) {
+      const f = this.inflight.get(u);
+      if (f && f.seq !== l.seq) base = f.base + 1;
+    }
+    return { base, epoch, id: l.id };
   }
   /**
    * Read-merge-write: other pages of this tab share the file (a bfcached page may persist after a later page queued something), so this page
-   * only ever (a) raises an entry to its own newer key and (b) removes an entry it has itself settled with the server at a key >= the stored
-   * one. Entries it did not create or settle, and groups of other reviews or heads, are left exactly as they are.
+   * only removes entries IT created (ids it knows) and only writes entries for ITS unconfirmed intents. Another page's entry for the same
+   * unit is kept when it is based on a newer version. Groups of other reviews or heads, and entries of other pages, are left as they are.
    */
   private persist() {
     const s = this.getState();
@@ -283,12 +296,14 @@ export class ViewedStore {
     const file = this.readQueue();
     const binding = s.binding ?? null;
     let g = file.groups.find((x) => x.binding === binding && x.head === (s.pr?.headRefOid ?? ""));
-    if (!g) file.groups.push((g = { binding, head: (s.pr?.headRefOid ?? ""), items: {} }));
-    for (const [u, o] of this.settled) if (g.items[u] && (g.items[u]!.o <= o || this.myOrds.has(g.items[u]!.o))) delete g.items[u];
+    if (!g) file.groups.push((g = { binding, head: s.pr?.headRefOid ?? "", items: {} }));
+    for (const [u, it] of Object.entries(g.items)) if (this.myIds.has(it.id)) delete g.items[u];
     for (const u of this.unconfirmed()) {
       const l = this.latest.get(u)!;
+      const e = this.entry(s, u, true) ?? { base: 0, epoch: 0, id: l.id };
       const cur = g.items[u];
-      if (!cur || cur.o < l.ord || this.myOrds.has(cur.o)) g.items[u] = { v: l.viewed, o: l.ord };
+      if (cur && cur.base > e.base) continue; // another page's entry for this unit is based on a newer version: keep it
+      g.items[u] = { v: l.viewed, ...e };
     }
     this.writeQueue(file);
   }
@@ -358,12 +373,12 @@ export class ViewedStore {
     const known = [...units].filter((u) => this.value(s, u) !== undefined);
     if (!known.length) return Promise.resolve(true);
     const seq = ++this.seq;
-    const ord = nextOrd();
-    this.myOrds.add(ord);
+    const id = newId();
+    this.myIds.add(id);
     for (const u of known) {
       if (!this.confirmed.has(u)) this.confirmed.set(u, this.value(s, u)!);
       this.setLocal(s, u, req.viewed);
-      this.latest.set(u, { seq, viewed: req.viewed, ord });
+      this.latest.set(u, { seq, viewed: req.viewed, id });
       this.acked.delete(u);
       this.pending.set(u, req.viewed);
     }
@@ -375,27 +390,35 @@ export class ViewedStore {
     });
   }
 
-  /** Build the requests for `units` (all with value `viewed`): whole files as `paths`, partial files as `fingerprints`. */
-  private build(s: ApiState, units: Unit[], viewed: boolean) {
+  /**
+   * Build the request for `units` (all with value `viewed`): whole files as `paths`, partial files as `fingerprints`, plus the
+   * compare-and-set entry of every unit (see ViewedRequest.cas). `predicted`: for keepalive sends, see `entry`.
+   */
+  private build(s: ApiState, units: Unit[], viewed: boolean, predicted = false) {
     const set = new Set(units);
     const paths: string[] = [];
     const fingerprints: string[] = [];
-    const ords: Record<string, number> = {};
+    const cas: Record<string, { base: number; epoch: number; id: string }> = {};
+    let versioned = true;
+    const note = (u: Unit) => {
+      const e = this.entry(s, u, predicted);
+      if (e) cas[u] = e;
+      else versioned = false;
+    };
     for (const f of s.files) {
       const mine = this.unitsOf(f).filter((u) => set.has(u));
       if (!mine.length) continue;
-      const ordOf = (u: Unit) => this.latest.get(u)?.ord ?? 1;
       if (mine.length === this.unitsOf(f).length) {
         paths.push(f.path);
-        ords[`p:${f.path}`] = Math.max(...mine.map(ordOf)); // the newest intent of the file's units
+        mine.forEach(note);
       } else {
         for (const u of mine) {
           fingerprints.push(u.slice(2));
-          ords[u] = ordOf(u);
+          note(u);
         }
       }
     }
-    return { ...(paths.length ? { paths } : {}), ...(fingerprints.length ? { fingerprints } : {}), viewed, ords };
+    return { ...(paths.length ? { paths } : {}), ...(fingerprints.length ? { fingerprints } : {}), viewed, ...(versioned ? { cas } : {}) };
   }
 
   private async pump() {
@@ -405,11 +428,13 @@ export class ViewedStore {
       while (this.pending.size && !this.disposed) {
         const s = this.getState();
         if (!s) break;
+        if (this.doubt.size) await this.settleDoubt(s);
         // take everything pending now; units whose value the server already has are not sent
         const batch = new Map(this.pending);
         this.pending.clear();
         const waiters = this.waiters.splice(0);
-        const send = [...batch].filter(([u, v]) => this.confirmed.get(u) !== v);
+        const send = [...batch].filter(([u, v]) => this.confirmed.get(u) !== v || this.unsure.has(u));
+        for (const [u] of send) this.unsure.delete(u);
         for (const [u, v] of batch) if (this.confirmed.get(u) === v && !send.some(([x]) => x === u)) this.confirmed.delete(u);
         this.persist();
         let allOk = true;
@@ -430,6 +455,27 @@ export class ViewedStore {
     }
   }
 
+  /**
+   * A request failed without an answer: it may have been applied. Before the next request, learn the current versions of ITS units. A unit
+   * whose version is still the base, or exactly one more (the lost request was applied), continues from there; anything else (another writer)
+   * is left alone and shows up as a visible conflict. So a lost answer never turns the user's next action into a spurious conflict, and never
+   * lets it overwrite someone else's write.
+   */
+  private async settleDoubt(s: ApiState) {
+    const doubt = new Map(this.doubt);
+    this.doubt.clear();
+    try {
+      const fresh = await api.state();
+      if (!fresh || fresh.viewedEpoch === undefined || fresh.viewedEpoch !== s.viewedEpoch) return;
+      for (const [u, base] of doubt) {
+        const v = fresh.viewedVersions?.[u] ?? 0;
+        if (v === base || v === base + 1) s.viewedVersions = { ...(s.viewedVersions ?? {}), [u]: v };
+      }
+    } catch {
+      /* unknown: the next request carries its old base and conflicts visibly if it was wrong */
+    }
+  }
+
   /** Restore the server's value for units no newer intent has touched since the request was built (`force`: whatever is pending is being discarded). */
   private rollback(s: ApiState, units: Unit[], seqs: Map<Unit, number>, force = false) {
     let rolled = false;
@@ -438,7 +484,6 @@ export class ViewedStore {
       const was = this.confirmed.get(u);
       if (was !== undefined) {
         this.setLocal(s, u, was);
-        this.settle(u, this.latest.get(u)?.ord);
         this.confirmed.delete(u);
         this.latest.delete(u);
         rolled = true;
@@ -463,16 +508,24 @@ export class ViewedStore {
     }
     this.requests++;
     const body = this.build(s, units, viewed);
-    const sentOrd = new Map(units.map((u) => [u, this.latest.get(u)?.ord ?? 0] as const));
+    const sentInflight = new Map(units.map((u) => [u, { seq: seqs.get(u) ?? 0, base: this.entry(s, u)?.base ?? 0 }] as const));
+    this.inflight = sentInflight;
     try {
-      const r = await api.viewed(body);
+      let r;
+      try {
+        r = await api.viewed(body);
+      } finally {
+        this.inflight = new Map();
+      }
       if (this.disposed) return true;
-      // `superseded` is NOT a confirmation: the server ignored the intent because a newer one was already applied. A unit with no newer
-      // local intent is dropped from the queue (never re-sent) and the page is told to show the server's real state.
-      const lostPaths = new Set(r.files.filter((f) => f.superseded).map((f) => f.path));
-      const lost = units.filter((u) => lostPaths.has(this.pathOf(s, u)) && (this.latest.get(u)?.seq ?? 0) === seqs.get(u));
+      // the server's epoch and the current version of every unit it touched (the conflicting ones too): the base of the next intents
+      if (r.epoch !== undefined) s.viewedEpoch = r.epoch;
+      if (r.versions) s.viewedVersions = { ...(s.viewedVersions ?? {}), ...r.versions };
+      // A conflict is NOT a confirmation: the server did not apply the intent because the change had been written since the version it was
+      // based on. A unit with no newer local intent is dropped from the queue (never re-sent) and the page shows the server's real state.
+      const conflictPaths = new Set(r.files.filter((f) => f.conflict).map((f) => f.path));
+      const lost = units.filter((u) => conflictPaths.has(this.pathOf(s, u)) && (this.latest.get(u)?.seq ?? 0) === seqs.get(u));
       for (const u of units) {
-        this.settle(u, sentOrd.get(u));
         if (lost.includes(u)) {
           this.confirmed.delete(u);
           this.latest.delete(u);
@@ -494,13 +547,17 @@ export class ViewedStore {
       }
       this.emit();
       if (lost.length) {
-        this.onSuperseded([...new Set(lost.map((u) => this.pathOf(s, u)))]);
+        this.onConflict([...new Set(lost.map((u) => this.pathOf(s, u)))]);
         return false;
       }
       return true;
     } catch (e) {
       if (this.disposed) return false;
       const er = e as ApiError;
+      if (er.status === 0 || er.status === undefined || er.status >= 500) for (const [u, f] of sentInflight) {
+          this.doubt.set(u, f.base); // outcome unknown: it may have been applied
+          if ((this.latest.get(u)?.seq ?? 0) !== f.seq) this.unsure.add(u); // a newer intent waits: send it whatever the old value was
+        }
       // roll back only the units no newer intent has touched since this request was built
       this.rollback(s, units, seqs);
       const d = er.details as { reason?: string; indexedHead?: string; prHead?: string } | undefined;

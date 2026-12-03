@@ -112,6 +112,9 @@ export interface ReloadRequiredDetails {
 }
 
 export interface ApiState {
+  /** The server's Viewed epoch and the version of every Viewed unit that was ever written (see ViewedRequest.cas). Absent in mock mode. */
+  viewedEpoch?: number;
+  viewedVersions?: Record<string, number>;
   /** The PR this data is for ("owner/name#n"). The page keeps it and sends it back in BINDING_HEADER. */
   binding: string;
   status: ChannelStatus;
@@ -325,17 +328,22 @@ export interface RepairResponse {
  * Local state is updated first; GitHub's per-file Viewed is synced only on transitions (all changes viewed -> mark,
  * not all viewed while VIEWED -> unmark). A GitHub failure keeps the local state and is reported per file in `syncError`.
  */
+export interface ViewedCas {
+  base: number;
+  epoch: number;
+  id: string;
+}
 export interface ViewedRequest {
   fingerprints?: string[];
   paths?: string[];
   viewed: boolean;
   /**
-   * Ordering keys, one per entry: `f:<fingerprint>` / `p:<path>` -> a positive integer that grows with the time the intent was made in
-   * this browser (a page keeps them monotonic across page loads). The server keeps, per review, the newest key it applied for each change
-   * (or file without changes) and IGNORES an entry whose key is not newer, so replays are harmless and arrival order across
-   * connections does not matter. Absent = unordered (always applied; in-process callers).
+   * Compare-and-set data, one entry per unit the request touches (`f:<fingerprint>` per change, `p:<path>` for a file without changes; a path
+   * entry lists every change of that path). `base` is the unit's version the client last saw, `epoch` the server epoch it saw it in, `id` a
+   * unique token for the intent. The server applies a unit only when epoch and base match its own (or the id was already applied: a replay);
+   * otherwise it reports a `conflict` and writes nothing. Absent = unconditional (in-process callers).
    */
-  ords?: Record<string, number>;
+  cas?: Record<string, ViewedCas>;
 }
 export interface ViewedFileResult {
   path: string;
@@ -343,12 +351,15 @@ export interface ViewedFileResult {
   viewed: boolean;
   githubViewed: GithubViewedState | null;
   syncError?: string;
-  /** At least one entry of this request for this file was NOT applied because a newer intent for it was already applied. The toggle did not stick: the client must show the server's state. (A replay of an already applied intent is not reported.) */
-  superseded?: boolean;
+  /** At least one change of this file was NOT applied because the server's version differed from the one the client based the write on (someone or something wrote it since). The toggle did not stick: the client must show the server's state. A replay of an already applied intent is not a conflict. */
+  conflict?: boolean;
 }
 export interface ViewedResponse {
   files: ViewedFileResult[];
   progress: ViewedProgress;
+  /** The server epoch and the current version of every unit this request touched (also the conflicting ones). */
+  epoch?: number;
+  versions?: Record<string, number>;
   dryRun?: boolean;
 }
 

@@ -93,7 +93,7 @@ describe("panel buckets", () => {
     const boxes = () => [...panel.root.querySelectorAll<HTMLInputElement>("li.change input.vcheck")];
     expect(boxes()).toHaveLength(2);
     boxes()[0]!.click();
-    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [files[0]!.hunks[0]!.fingerprint], viewed: true, ords: expect.any(Object) }); // optimistic: before the response
+    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [files[0]!.hunks[0]!.fingerprint], viewed: true }); // optimistic: before the response
     expect(boxes()).toHaveLength(1);
     await flush();
     expect(text(panel)).toContain("Viewed (1)");
@@ -118,7 +118,7 @@ describe("panel buckets", () => {
     viewedApi.mockImplementation(async () => resp(state, ["a"]));
     panel.root.querySelector<HTMLInputElement>("li.file[data-path=a] .file-check")!.click();
     expect(viewedApi).toHaveBeenCalledTimes(1);
-    expect(viewedApi).toHaveBeenCalledWith({ paths: ["a"], viewed: true, ords: expect.any(Object) });
+    expect(viewedApi).toHaveBeenCalledWith({ paths: ["a"], viewed: true });
     await flush();
     expect(files[0]!.viewed).toBe(true);
     expect(panel.root.querySelector("[role=progressbar]")).toBeNull(); // progress is shown once, in the drawer header

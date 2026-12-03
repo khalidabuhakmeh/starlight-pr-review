@@ -50,7 +50,7 @@ describe("viewed requests are serialized and coalesced", () => {
     await flush();
     expect(state.progress.viewed).toBe(2); // the older response is NOT applied over the newer local intent
     expect(viewedApi).toHaveBeenCalledTimes(2);
-    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [FP.b], viewed: true, ords: expect.any(Object) });
+    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [FP.b], viewed: true });
     d2.resolve({ files: [{ path: "p1", viewed: true, githubViewed: "VIEWED" }], progress: { viewed: 2, total: 3 } });
     expect(await Promise.all([p1, p2])).toEqual([true, true]);
     expect(f1.viewed).toBe(true);
@@ -74,7 +74,7 @@ describe("viewed requests are serialized and coalesced", () => {
     expect(await p1).toBe(false);
     expect(errors).toHaveLength(1);
     expect(viewedApi).toHaveBeenCalledTimes(2);
-    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [FP.a], viewed: true, ords: expect.any(Object) });
+    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [FP.a], viewed: true });
     d3.resolve({ files: [{ path: "p1", viewed: false, githubViewed: null }], progress: { viewed: 1, total: 3 } });
     expect(await Promise.all([p2, p3])).toEqual([true, true]);
     expect(f1.hunks.map((h) => h.viewed)).toEqual([true, false]);
@@ -104,7 +104,7 @@ describe("viewed requests are serialized and coalesced", () => {
     const p2 = store.set({ fingerprints: [FP.a], viewed: false });
     d1.resolve({ files: [{ path: "p1", viewed: false, githubViewed: null }], progress: { viewed: 1, total: 3 } });
     await flush();
-    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [FP.a], viewed: false, ords: expect.any(Object) });
+    expect(viewedApi).toHaveBeenLastCalledWith({ fingerprints: [FP.a], viewed: false });
     expect(f1.hunks[0]!.viewed).toBe(false); // stale "viewed: 1" response did not flip it back
     d2.resolve({ files: [{ path: "p1", viewed: false, githubViewed: null }], progress: { viewed: 0, total: 3 } });
     await Promise.all([p1, p2]);
@@ -119,7 +119,7 @@ describe("viewed requests are serialized and coalesced", () => {
     viewedApi.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
     const p1 = store.set({ paths: ["p1"], viewed: true });
     const p2 = store.set({ paths: ["p2"], viewed: true });
-    expect(viewedApi).toHaveBeenCalledWith({ paths: ["p1"], viewed: true, ords: expect.any(Object) }); // whole-file toggles still post `paths`
+    expect(viewedApi).toHaveBeenCalledWith({ paths: ["p1"], viewed: true }); // whole-file toggles still post `paths`
     d1.reject({ status: 500, error: "nope" });
     await flush();
     expect(f1.viewed).toBe(false);
@@ -137,6 +137,6 @@ describe("viewed requests are serialized and coalesced", () => {
     const { store } = setup();
     viewedApi.mockResolvedValue({ files: [], progress: { viewed: 1, total: 3 } });
     await store.set({ fingerprints: [FP.a], viewed: true });
-    expect(viewedApi).toHaveBeenCalledWith({ fingerprints: [FP.a], viewed: true, ords: expect.any(Object) });
+    expect(viewedApi).toHaveBeenCalledWith({ fingerprints: [FP.a], viewed: true });
   });
 });

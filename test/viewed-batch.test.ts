@@ -196,114 +196,103 @@ function build(opts: { dryRun?: boolean; heads?: { pr: string }; gh?: ReturnType
   return { fake, deps, gh, client, heads, post: (b: object) => fake.call("POST /viewed", b) };
 }
 
-describe("POST /viewed ordered intents (ords)", () => {
-  const key = (n: string) => `p:${n}`;
-  it("an unmark that arrives BEFORE its earlier mark ends with the later intent's state; the late mark is superseded and touches nothing", async () => {
+describe("POST /viewed compare-and-set (versions, no client clock)", () => {
+  type T = ReturnType<typeof build>;
+  const fpOf = (t: T, i: number) => t.deps.index.get(names[i]!)!.hunks[0]!.fingerprint!;
+  const unit = (t: T, i: number) => `f:${fpOf(t, i)}`;
+  const epochOf = async (t: T) => ((await t.fake.call("GET /state")).body as any).viewedEpoch as number;
+  const versionsOf = async (t: T) => ((await t.fake.call("GET /state")).body as any).viewedVersions as Record<string, number>;
+  /** A path entry for file i, based on `base`. */
+  const send = (t: T, i: number, viewed: boolean, base: number, epoch: number, id: string) => t.post({ paths: [names[i]!], viewed, cas: { [unit(t, i)]: { base, epoch, id } } });
+  const file = (r: { body: any }) => (r.body as ViewedResponse).files[0]!;
+
+  it("GET /state carries the epoch and the versions of written units only; a write raises the version by one and the response says so", async () => {
     const t = build();
     await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    expect(Number.isInteger(e) && e > 0).toBe(true);
+    expect(await versionsOf(t)).toEqual({});
+    const r = await send(t, 0, true, 0, e, "intent-0001");
+    expect(file(r)).toMatchObject({ viewed: true });
+    expect(file(r).conflict).toBeUndefined();
+    expect((r.body as ViewedResponse).epoch).toBe(e);
+    expect((r.body as ViewedResponse).versions).toEqual({ [unit(t, 0)]: 1 });
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 1 });
+  });
+  it("the reviewer's scenario: a DELAYED old mark delivered after a newer unmark is a conflict and changes nothing; the newer intent stands", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    // the old mark (base 0) is held up on the network; the user's later unmark (also based on version 0, e.g. made on a restored page) arrives first
+    const unmarkFirst = await send(t, 0, false, 0, e, "unmark-0001");
+    expect(file(unmarkFirst).conflict).toBeUndefined(); // applied (no-op on the value, but it is the newest write)
     t.gh.calls.length = 0;
-    const unmark = await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: 200 } });
-    expect(unmark.status).toBe(200);
-    const mark = await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 100 } }); // made earlier, arrives later
-    expect(mark.status).toBe(200);
-    expect((mark.body as ViewedResponse).files[0]).toMatchObject({ path: names[0], viewed: false, superseded: true });
-    expect(t.gh.mutations()).toHaveLength(0); // nothing to sync: it was never marked
+    const late = await send(t, 0, true, 0, e, "oldmark-001");
+    expect(file(late)).toMatchObject({ viewed: false, conflict: true }); // not applied, and the page is told
+    expect(t.gh.mutations()).toHaveLength(0);
+    expect(t.deps.store.read().viewedChanges).toEqual({});
+    expect((late.body as ViewedResponse).versions).toEqual({ [unit(t, 0)]: 1 }); // the current version comes back
+  });
+  it("mark (v0->1) then a delayed ORIGINAL mark again is a replay by id, not a conflict; then an unmark based on v1 applies; the same replay later is still harmless", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    await send(t, 0, true, 0, e, "intent-aaaa");
+    await send(t, 0, false, 1, e, "intent-bbbb");
+    const replay = await send(t, 0, true, 0, e, "intent-aaaa"); // the first request, delivered a second time (keepalive + replay)
+    expect(file(replay)).toMatchObject({ viewed: false });
+    expect(file(replay).conflict).toBeUndefined();
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 2 }); // not applied again
+  });
+  it("a stale base conflicts even when the value would be the same; a correct base after the response's version applies", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    await send(t, 0, true, 0, e, "intent-0001");
+    expect(file(await send(t, 0, true, 0, e, "intent-0002")).conflict).toBe(true);
+    expect(file(await send(t, 0, false, 1, e, "intent-0003")).conflict).toBeUndefined();
+  });
+  it("another epoch (a restarted server, a re-detected review) conflicts for every unit", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    const r = await send(t, 0, true, 0, e + 1, "intent-0001");
+    expect(file(r)).toMatchObject({ viewed: false, conflict: true });
     expect(t.deps.store.read().viewedChanges).toEqual({});
   });
-  it("mark then unmark in order still applies both (the mark reaches GitHub, then the unmark)", async () => {
+  it("units are independent: a conflict on one change does not block another in the same request", async () => {
     const t = build();
     await t.client.loadPullRequest();
-    t.gh.calls.length = 0;
-    await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 100 } });
-    const r = await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: 200 } });
-    expect((r.body as ViewedResponse).files[0]).toMatchObject({ viewed: false, githubViewed: "UNVIEWED" });
-    expect(t.gh.mutations().map((m) => /unmark/.test(m.query!))).toEqual([false, true]);
+    const e = await epochOf(t);
+    await send(t, 0, true, 0, e, "intent-0001"); // unit 0 -> v1
+    const r = (await t.post({ fingerprints: [fpOf(t, 0), fpOf(t, 1)], viewed: false, cas: { [unit(t, 0)]: { base: 0, epoch: e, id: "intent-0002" }, [unit(t, 1)]: { base: 0, epoch: e, id: "intent-0002" } } })).body as ViewedResponse;
+    expect(r.files.map((f) => [f.path === names[0], f.conflict === true])).toEqual([[true, true], [false, false]]);
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 1, [unit(t, 1)]: 1 });
   });
-  it("a replay of an already applied intent is a no-op: no write, no GitHub call, and not reported as lost", async () => {
-    const t = build();
-    await t.client.loadPullRequest();
-    const body = { paths: [names[0]!, names[1]!], viewed: true, ords: { [key(names[0]!)]: 100, [key(names[1]!)]: 101 } };
-    await t.post(body);
-    const stored = JSON.stringify(t.deps.store.read());
-    t.gh.calls.length = 0;
-    const r = (await t.post(body)).body as ViewedResponse;
-    expect(r.files.every((f) => f.superseded === undefined && f.viewed)).toBe(true); // the same intent again: applied already, nothing was lost
-    expect(t.gh.mutations()).toHaveLength(0);
-    expect(JSON.stringify(t.deps.store.read())).toBe(stored);
-  });
-  it("a stored key far AHEAD of this machine's clock is stale (the clock went back): it is discarded and the later intent applies", async () => {
-    const T = 1_900_000_000_000;
-    const now = vi.spyOn(Date, "now");
-    try {
-      for (const back of [45_000, 300_000]) {
-        const t = build();
-        await t.client.loadPullRequest();
-        now.mockReturnValue(T + back);
-        expect((await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: T + back } })).status).toBe(200);
-        now.mockReturnValue(T); // the clock moves back by `back`
-        const r = (await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: T } })).body as ViewedResponse;
-        expect(r.files[0], `back ${back}`).toMatchObject({ viewed: false });
-        expect(r.files[0]!.superseded).toBeUndefined();
-      }
-    } finally {
-      now.mockRestore();
-    }
-  });
-  it("a small rollback (within the 5 s allowance) keeps the client's growing key accepted; a genuinely older key is reported as lost", async () => {
-    const T = 1_900_000_000_000;
-    const now = vi.spyOn(Date, "now");
-    try {
-      const t = build();
-      await t.client.loadPullRequest();
-      now.mockReturnValue(T + 3_000);
-      await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: T + 3_000 } });
-      now.mockReturnValue(T);
-      expect(((await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: T + 3_001 } })).body as ViewedResponse).files[0]).toMatchObject({ viewed: false });
-      const lost = (await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: T + 2_000 } })).body as ViewedResponse;
-      expect(lost.files[0]).toMatchObject({ viewed: false, superseded: true });
-    } finally {
-      now.mockRestore();
-    }
-  });
-  it("keys are per change: an older key on one change is skipped while a newer one on another applies, in the same request", async () => {
-    const t = build();
-    const fp = (n: number) => t.deps.index.get(names[n]!)!.hunks[0]!.fingerprint!;
-    await t.client.loadPullRequest();
-    await t.post({ fingerprints: [fp(0)], viewed: true, ords: { [`f:${fp(0)}`]: 500 } });
-    const r = (await t.post({ fingerprints: [fp(0), fp(1)], viewed: false, ords: { [`f:${fp(0)}`]: 400, [`f:${fp(1)}`]: 400 } })).body as ViewedResponse;
-    const [a, b] = r.files;
-    expect(a).toMatchObject({ path: names[0], viewed: true, superseded: true }); // 400 < 500: ignored, and reported as not applied
-    expect(b!.superseded).toBeUndefined(); // fp(1) was never seen
-  });
-  it("without ords the request is applied as before (unordered callers)", async () => {
+  it("without cas the request is applied unconditionally (in-process callers)", async () => {
     const t = build();
     await t.client.loadPullRequest();
     await t.post({ paths: [names[0]!], viewed: true });
-    const r = (await t.post({ paths: [names[0]!], viewed: false })).body as ViewedResponse;
-    expect(r.files[0]).toMatchObject({ viewed: false });
+    expect(file(await t.post({ paths: [names[0]!], viewed: false })).viewed).toBe(false);
   });
-  it("validates ords: object, one key per entry and no others, positive safe integers, not more than a minute ahead", async () => {
-    const t = build();
-    const p = names[0]!;
-    const bad = (ords: unknown) => t.post({ paths: [p], viewed: true, ords });
-    for (const ords of [null, [], "x", {}, { [key(p)]: "1" }, { [key(p)]: 0 }, { [key(p)]: -3 }, { [key(p)]: 1.5 }, { [key(p)]: Number.MAX_SAFE_INTEGER + 2 }, { [key(p)]: Date.now() + 10 * 86_400_000 }, { [key(p)]: Date.now() + 120_000 }, { [key(p)]: 5, [key(names[1]!)]: 6 }, { [`f:${p}`]: 5 }]) {
-      expect((await bad(ords)).status, JSON.stringify(ords)).toBe(422);
-    }
-    expect((await bad({ [key(p)]: 5 })).status).toBe(200);
-    expect((await bad({ [key(p)]: Date.now() + 30_000 })).status).toBe(200); // small skew is fine
-  });
-  it("a head that moved still answers 409 for an ordered request; the key is not consumed", async () => {
-    const t = build({ heads: { pr: NEWER } });
-    const body = { paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 100 } };
-    expect((await t.post(body)).status).toBe(409);
-    t.heads.pr = HEAD;
-    expect((await t.post(body)).status).toBe(200); // the same intent applies once the head matches again
-  });
-  it("after a restart (empty map) the first intent per unit applies", async () => {
+  it("validates cas: an object with exactly one { base, epoch, id } per unit and nothing else, with sane types and ranges", async () => {
     const t = build();
     await t.client.loadPullRequest();
-    const r = (await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: 1 } })).body as ViewedResponse;
-    expect(r.files[0]!.superseded).toBeUndefined();
+    const e = await epochOf(t);
+    const u = unit(t, 0);
+    const good = { base: 0, epoch: e, id: "intent-0001" };
+    const bad = (cas: unknown) => t.post({ paths: [names[0]!], viewed: true, cas });
+    for (const cas of [null, [], "x", {}, { [u]: null }, { [u]: { ...good, base: -1 } }, { [u]: { ...good, base: 1.5 } }, { [u]: { ...good, base: 2 ** 40 } }, { [u]: { ...good, base: "0" } }, { [u]: { ...good, epoch: 0 } }, { [u]: { ...good, epoch: 2 ** 40 } }, { [u]: { ...good, id: "short" } }, { [u]: { ...good, id: "has space!!" } }, { [u]: { ...good, id: 12345678 } }, { [u]: good, [unit(t, 1)]: good }, { [`p:${names[0]}`]: good }]) {
+      expect((await bad(cas)).status, JSON.stringify(cas)).toBe(422);
+    }
+    expect((await bad({ [u]: good })).status).toBe(200);
+  });
+  it("a head that moved still answers 409 for a versioned request and consumes nothing", async () => {
+    const t = build({ heads: { pr: NEWER } });
+    const e = await epochOf(t);
+    expect((await send(t, 0, true, 0, e, "intent-0001")).status).toBe(409);
+    t.heads.pr = HEAD;
+    expect((await send(t, 0, true, 0, e, "intent-0001")).status).toBe(200);
   });
 });
 

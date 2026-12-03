@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Viewed toggles are durable and ordered: queued or unconfirmed intents survive dispose / pagehide / navigation / bfcache, are replayed on the
-// next load with their original ordering keys, and an unconfirmed toggle is never cached or shown as saved.
+// next load with their original base version and id, and an unconfirmed toggle is never cached or shown as saved.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, flush, PAGE, hunk, P, state, stubs } from "./_harness.js";
 import { CACHE_KEY } from "../src/client/state-cache.js";
@@ -19,9 +19,9 @@ const { goToSection } = await import("../src/client/nav.js");
 
 const QUEUE = "pr-review:viewed-queue";
 const fp = (i: number) => `h${i}`.padEnd(20, "0");
-const bound = (head = "h", binding = "o/r#7"): ApiState => ({ ...state(head), binding }) as ApiState;
+const bound = (head = "h", binding = "o/r#7"): ApiState => ({ ...state(head), binding, viewedEpoch: 7, viewedVersions: {} }) as ApiState;
 /** The queue as one group per (binding, head): `queue()` is the first group (null when the file is gone), `groups()` all of them. */
-const groups = (): Array<{ binding: string | null; head: string; items: Record<string, { v: boolean; o: number }> }> => JSON.parse(sessionStorage.getItem(QUEUE) ?? "null")?.groups ?? [];
+const groups = (): Array<{ binding: string | null; head: string; items: Record<string, { v: boolean; base: number; epoch: number; id: string }> }> => JSON.parse(sessionStorage.getItem(QUEUE) ?? "null")?.groups ?? [];
 const queue = () => groups()[0] ?? null;
 let drawer: InstanceType<typeof Drawer> | undefined;
 const mount = async () => {
@@ -45,19 +45,26 @@ const hold = () => {
   api.viewed.mockImplementationOnce(() => new Promise((r, j) => ((release = r), (fail = j))));
   return { ok: () => release({ files: [], progress: { viewed: 1, total: 4 } }), fail: (e: unknown = { status: 500, error: "boom" }) => fail(e) };
 };
-const sent = () => keep.mock.calls.map((c) => c[0] as { fingerprints?: string[]; paths?: string[]; viewed: boolean; ords: Record<string, number> });
+const sent = () => keep.mock.calls.map((c) => c[0] as { fingerprints?: string[]; paths?: string[]; viewed: boolean; cas: Record<string, { base: number; epoch: number; id: string }> });
 const setup = (blocked: string | null = null, s = bound()) => ({ s, store: new ViewedStore(() => s, () => blocked) });
 
-describe("ordering keys and the durable queue", () => {
-  it("every intent gets a key that only grows, also across stores (page loads) in the same tab", () => {
+describe("compare-and-set data and the durable queue", () => {
+  it("every intent carries its compare-and-set data: the version it is based on, the epoch, and a unique id", () => {
     const a = setup();
     void a.store.set({ fingerprints: [fp(0)], viewed: true });
-    const k1 = api.viewed.mock.calls[0]![0].ords[`f:${fp(0)}`];
     const b = setup();
-    void b.store.set({ fingerprints: [fp(1)], viewed: true });
-    const k2 = api.viewed.mock.calls[1]![0].ords[`f:${fp(1)}`];
-    expect(Number.isSafeInteger(k1) && k1 > 0).toBe(true);
-    expect(k2).toBeGreaterThan(k1);
+    void b.store.set({ fingerprints: [fp(0)], viewed: true });
+    const c1 = api.viewed.mock.calls[0]![0].cas[`f:${fp(0)}`];
+    const c2 = api.viewed.mock.calls[1]![0].cas[`f:${fp(0)}`];
+    expect(c1).toMatchObject({ base: 0, epoch: 7 });
+    expect(c1.id).not.toBe(c2.id);
+    expect(c1.id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+  });
+  it("a state without versions (mock mode) sends no cas: the request is unconditional", () => {
+    const s = state();
+    const store = new ViewedStore(() => s, () => null);
+    void store.set({ fingerprints: [fp(0)], viewed: true });
+    expect(api.viewed.mock.calls[0]![0].cas).toBeUndefined();
   });
   it("unconfirmed intents (in flight and queued) are persisted with binding and head, and removed once the server confirms", async () => {
     const { store } = setup();
@@ -93,7 +100,7 @@ describe("flush: best effort, never gives anything up", () => {
     store.flush();
     const calls = sent();
     expect(calls.map((c) => [c.viewed, c.fingerprints])).toEqual([[true, [fp(0), fp(1)]], [false, [fp(2)]]].filter((x) => x[1] !== undefined) as any);
-    expect(Object.keys(calls[0]!.ords)).toEqual([`f:${fp(0)}`, `f:${fp(1)}`]);
+    expect(Object.keys(calls[0]!.cas)).toEqual([`f:${fp(0)}`, `f:${fp(1)}`]);
     expect(Object.keys(queue().items)).toHaveLength(3);
   });
   it("dispose() flushes; nothing is sent twice by repeated flushes (pagehide + dispose + navigation)", () => {
@@ -107,16 +114,17 @@ describe("flush: best effort, never gives anything up", () => {
     expect(keep).toHaveBeenCalledTimes(1);
     expect(queue()).not.toBeNull();
   });
-  it("an unmark queued behind an in-flight mark of the same change ends up with the unmark's (newer) key", () => {
+  it("an unmark queued behind an in-flight mark of the same change is flushed based on the version the mark will create", () => {
     const { store } = setup();
     hold();
     void store.set({ fingerprints: [fp(0)], viewed: true });
-    const markKey = api.viewed.mock.calls[0]![0].ords[`f:${fp(0)}`];
+    const mark = api.viewed.mock.calls[0]![0].cas[`f:${fp(0)}`];
     void store.set({ fingerprints: [fp(0)], viewed: false });
     store.flush();
     expect(sent()).toHaveLength(1);
     expect(sent()[0]).toMatchObject({ viewed: false });
-    expect(sent()[0]!.ords[`f:${fp(0)}`]).toBeGreaterThan(markKey);
+    expect(sent()[0]!.cas[`f:${fp(0)}`]).toMatchObject({ base: mark.base + 1, epoch: 7 });
+    expect(sent()[0]!.cas[`f:${fp(0)}`]!.id).not.toBe(mark.id);
   });
   it("pagehide while the page cannot send yet (bootstrap pending): the intent is kept, and the next load sends it", async () => {
     const { store } = setup();
@@ -127,14 +135,14 @@ describe("flush: best effort, never gives anything up", () => {
     store.flush();
     store.dispose();
     expect(queue()!.items[`f:${fp(1)}`]).toMatchObject({ v: true });
-    const origKey = queue()!.items[`f:${fp(1)}`].o;
+    const orig = queue()!.items[`f:${fp(1)}`];
     // next page
     api.viewed.mockReset();
     api.viewed.mockImplementation(async (b: any) => ({ files: [], progress: { viewed: 2, total: 4 } }));
     const next = setup();
     expect(await next.store.resume(next.s)).toBe(true);
     const bodies = api.viewed.mock.calls.map((c) => c[0]);
-    expect(bodies.some((b: any) => b.fingerprints?.includes(fp(1)) && b.ords[`f:${fp(1)}`] === origKey)).toBe(true); // original key: duplicates are harmless
+    expect(bodies.some((b: any) => b.fingerprints?.includes(fp(1)) && b.cas[`f:${fp(1)}`].id === orig.id && b.cas[`f:${fp(1)}`].base === orig.base)).toBe(true); // original base and id: the server recognises a replay
     expect(queue()).toBeNull();
     expect(next.s.files[0]!.hunks[1]!.viewed).toBe(true);
   });
@@ -281,18 +289,17 @@ describe("one queue shared by the pages of a tab", () => {
     expect(sentFps).toEqual([fp(0), fp(1), fp(2)]);
     expect(N.s.files[0]!.hunks.slice(0, 3).every((h) => h.viewed)).toBe(true);
   });
-  it("a rollback removes only its own entry (at its own key), not a newer one from another page", async () => {
+  it("a rollback removes only its own entry, not another page's entry for the same unit", async () => {
     const A = setup();
     const B = setup();
     keep.mockReturnValue(false);
     api.viewed.mockRejectedValueOnce({ status: 500, error: "boom" });
     const failing = A.store.set({ fingerprints: [fp(0)], viewed: true });
-    const aKey = queue()!.items[`f:${fp(0)}`]!.o;
     api.viewed.mockImplementation(() => new Promise(() => {}));
-    void B.store.set({ fingerprints: [fp(0)], viewed: true }); // B: a newer intent for the same unit
-    await failing; // A's older request fails and is rolled back
-    const kept = queue()!.items[`f:${fp(0)}`]!;
-    expect(kept.o).toBeGreaterThan(aKey);
+    void B.store.set({ fingerprints: [fp(0)], viewed: true }); // B: its own intent for the same unit
+    const bId = api.viewed.mock.calls[1]![0].cas[`f:${fp(0)}`].id;
+    await failing; // A's request fails and is rolled back
+    expect(queue()!.items[`f:${fp(0)}`]!.id).toBe(bId);
   });
 });
 
@@ -306,7 +313,7 @@ describe("resume: replay on the next page load", () => {
   };
   it("replays with the original keys and the same binding, applies optimistically, and clears the queue on confirmation", async () => {
     leave();
-    const keyOf = queue().items[`f:${fp(1)}`].o;
+    const stored = queue().items[`f:${fp(1)}`];
     api.viewed.mockReset();
     api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 2, total: 4 } }));
     const n = setup();
@@ -314,7 +321,7 @@ describe("resume: replay on the next page load", () => {
     expect(n.s.files[0]!.hunks[1]!.viewed).toBe(true);
     expect(await done).toBe(true);
     const b = api.viewed.mock.calls[0]![0];
-    expect(b.ords[`f:${fp(1)}`]).toBe(keyOf);
+    expect(b.cas[`f:${fp(1)}`]).toMatchObject({ id: stored.id, base: stored.base, epoch: stored.epoch }); // original base, epoch and id
     expect(queue()).toBeNull();
   });
   it("a queue of another review stays exactly as it is: nothing of it is sent from here, no notice", async () => {
@@ -430,9 +437,9 @@ describe("the drawer", () => {
     Object.defineProperty(e, "persisted", { value: true });
     window.dispatchEvent(e);
   };
-  it("a superseded answer shows a message and revalidates /state", async () => {
+  it("a conflict answer shows a message and revalidates /state", async () => {
     const d = await mount();
-    api.viewed.mockResolvedValueOnce({ files: [{ path: P, viewed: false, githubViewed: null, superseded: true }], progress: { viewed: 0, total: 4 } });
+    api.viewed.mockResolvedValueOnce({ files: [{ path: P, viewed: false, githubViewed: null, conflict: true }], progress: { viewed: 0, total: 4 } });
     const before = api.state.mock.calls.length;
     const flash = vi.spyOn(d as any, "flash");
     expect(await d.viewed.set({ fingerprints: [fp(0)], viewed: true })).toBe(false);
