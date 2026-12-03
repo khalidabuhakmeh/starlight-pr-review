@@ -197,13 +197,13 @@ export class ViewedStore {
     const binding = s.binding ?? null;
     // A group for the same review but another head can never be applied (the server answers 409): drop it, with the existing notice.
     // A group for another review stays as it is: the page that owns it handles it; nothing of it is sent from here.
-    const stale = file.groups.filter((g) => g.binding === binding && g.head !== s.pr.headRefOid);
+    const stale = file.groups.filter((g) => g.binding === binding && g.head !== (s.pr?.headRefOid ?? ""));
     if (stale.length) {
       file.groups = file.groups.filter((g) => !stale.includes(g));
       this.writeQueue(file);
-      this.onStale({ indexedHead: stale[0]!.head, prHead: s.pr.headRefOid });
+      this.onStale({ indexedHead: stale[0]!.head, prHead: (s.pr?.headRefOid ?? "") });
     }
-    const q = file.groups.find((g) => g.binding === binding && g.head === s.pr.headRefOid);
+    const q = file.groups.find((g) => g.binding === binding && g.head === (s.pr?.headRefOid ?? ""));
     if (!q || !Object.keys(q.items).length) return Promise.resolve(stale.length ? false : "none");
     let any = false;
     for (const [u, it] of Object.entries(q.items)) {
@@ -276,8 +276,8 @@ export class ViewedStore {
     if (!s) return;
     const file = this.readQueue();
     const binding = s.binding ?? null;
-    let g = file.groups.find((x) => x.binding === binding && x.head === s.pr.headRefOid);
-    if (!g) file.groups.push((g = { binding, head: s.pr.headRefOid, items: {} }));
+    let g = file.groups.find((x) => x.binding === binding && x.head === (s.pr?.headRefOid ?? ""));
+    if (!g) file.groups.push((g = { binding, head: (s.pr?.headRefOid ?? ""), items: {} }));
     for (const [u, o] of this.settled) if (g.items[u] && g.items[u]!.o <= o) delete g.items[u];
     for (const u of this.unconfirmed()) {
       const l = this.latest.get(u)!;

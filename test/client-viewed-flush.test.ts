@@ -222,7 +222,7 @@ describe("keepalive budget is measured in encoded bytes and enforced before send
     expect(keep).toHaveBeenCalledTimes(1);
     keep.mockClear();
     let fail: (() => void) | undefined;
-    keep.mockImplementationOnce((_b: unknown, onFail?: () => void) => { fail = onFail; return true; });
+    keep.mockImplementationOnce((_b: unknown, onFail?: unknown) => { fail = onFail as () => void; return true; });
     store.flush(); // retried after the throw
     expect(keep).toHaveBeenCalledTimes(1);
     store.flush(); // marked sent now: nothing again
