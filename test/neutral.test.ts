@@ -63,5 +63,5 @@ describe("repository neutrality", () => {
     const hits = scanTree() as Array<{ kind: string; path: string; line?: number; tokens: string[] }>;
     const list = hits.map((h) => `${h.kind} ${h.path}${h.line ? `:${h.line}` : ""} [${h.tokens.join(",")}]`);
     expect(list, `${list.length} neutrality hit(s):\n${list.join("\n")}`).toEqual([]);
-  });
+  }, 30_000); // scans every tracked file via git; slow on Windows, but bounded
 });

@@ -29,7 +29,7 @@ describe("entrypoints", () => {
     expect(computeContentPrefix(join(top, "src"), top)).toBe("src/content/docs/");
     expect(computeContentPrefix(join(top, "examples/site/src"), join(top, "examples/site"))).toBe("examples/site/src/content/docs/");
     expect(computeContentPrefix(join(top, "examples/site/src"), top, top)).toBe("examples/site/src/content/docs/");
-  });
+  }, 20_000); // spawns git (init plus two rev-parse); slow on Windows, but bounded
 
   it("adds the package root to vite.server.fs.allow in dev, keeping the workspace root and user entries", () => {
     const c = ctx("/tmp/site");
