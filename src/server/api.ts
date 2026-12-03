@@ -334,11 +334,14 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     return p;
   }
   const prefixOf = () => prefix;
-  async function sectionOf(d: ApiDeps, path: string): Promise<{ key: string; label: string } | undefined> {
+  async function sectionOf(d: ApiDeps, path: string): Promise<{ key: string; label: string; order?: number } | undefined> {
     const dirs = sectionFolders(path, prefix);
     if (!dirs.length) return undefined;
     const labels = await Promise.all(dirs.map((_, i) => folderLabel(d, dirs.slice(0, i + 1).join("/"))));
-    return { key: dirs.join("/"), label: labels.join(" › ") };
+    // the deepest folder the sidebar mentions decides the position; none mentioned (or no sidebar) leaves it out
+    let order: number | undefined;
+    for (let n = dirs.length; n > 0 && order === undefined; n--) order = adapter.orderFor(dirs.slice(0, n).join("/"));
+    return { key: dirs.join("/"), label: labels.join(" › "), ...(order === undefined ? {} : { order }) };
   }
   const baseTitleCache = new WeakMap<object, Map<string, Promise<string | undefined>>>();
   function baseTitle(d: ApiDeps, path: string): Promise<string | undefined> {
