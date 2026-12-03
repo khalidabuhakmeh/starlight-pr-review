@@ -126,6 +126,7 @@ In dev, the Astro dev toolbar gets a **PR Review** app. Turn it on to open the r
 | `V` | Toggle viewed on the current file |
 | `c` | Comment on the current change |
 | `d` | Open the diff of the current change |
+| `h` | Highlight the current change again |
 | `?` | Show keyboard shortcuts |
 | `Esc` | Close the open diff, composer or dialog |
 
