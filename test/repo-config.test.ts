@@ -215,6 +215,17 @@ describe("validateRepoConfig", () => {
     expect(out.sidebar).not.toBe(sidebar);
     expect(out.sidebar[0]).toBe(sidebar[0]);
   });
+  it("sidebar from an Array subclass with a hostile Symbol.species still arrives as a real Array with the same items", () => {
+    // @ts-expect-error deliberately incompatible species
+    class Evil extends Array { static get [Symbol.species]() { return Object; } }
+    const sidebar = Evil.from([{ label: "a" }, { label: "b" }]);
+    const out = validateRepoConfig({ sidebar }, L, warn()) as any;
+    expect(Array.isArray(out.sidebar)).toBe(true);
+    expect(Object.getPrototypeOf(out.sidebar)).toBe(Array.prototype);
+    expect(out.sidebar).toHaveLength(2);
+    expect(out.sidebar[0]).toBe(sidebar[0]);
+    expect(out.sidebar[1]).toBe(sidebar[1]);
+  });
   it("describes bigint, symbols and circular values without throwing", () => {
     const circ: any = {}; circ.self = circ;
     expect(() => validateRepoConfig({ adapter: { client: 10n } }, L, warn())).toThrow(`Invalid repo config ${L}: adapter.client must be a non-empty string`);

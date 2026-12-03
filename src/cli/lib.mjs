@@ -198,7 +198,10 @@ export function validateRepoConfig(input, label, warn = defaultWarn) {
   }
   if (cfg.sidebar !== undefined) {
     if (!Array.isArray(cfg.sidebar)) bad("sidebar", "an array", cfg.sidebar);
-    out.sidebar = Array.prototype.slice.call(cfg.sidebar);
+    // Array.from ignores Symbol.species, so the copy is always a real Array; check the copy, pass the copy.
+    const copy = Array.from(cfg.sidebar);
+    if (!Array.isArray(copy)) bad("sidebar", "an array", copy);
+    out.sidebar = copy;
   }
   return out;
 }
