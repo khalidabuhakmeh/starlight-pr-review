@@ -29,7 +29,9 @@ function nextOrd(): number {
   } catch {
     /* none */
   }
-  const o = Math.max(last + 1, Date.now());
+  const now = Date.now();
+  let o = Math.max(last + 1, now);
+  if (o > now + 30_000) o = now; // a clock that went backwards must not push keys past what the server accepts (now + 60 s)
   try {
     session().setItem(ORD_KEY, String(o));
   } catch {
@@ -42,12 +44,18 @@ interface Queued {
   v: boolean;
   o: number;
 }
-interface QueueFile {
-  v: 1;
+interface QueueGroup {
   binding: string | null;
   head: string;
   items: Record<string, Queued>;
 }
+/** One file per tab, shared by every page of it; one group per (binding, head). Pages merge into it, they never replace it. */
+interface QueueFile {
+  v: 2;
+  groups: QueueGroup[];
+}
+const utf8 = new TextEncoder();
+const bytesOf = (o: unknown) => utf8.encode(JSON.stringify(o)).length;
 
 type Unit = string; // "f:<fingerprint>" for a change, "p:<path>" for a file without changes
 const unitOf = (fp: string): Unit => `f:${fp}`;
@@ -68,6 +76,8 @@ export class ViewedStore {
   private latest = new Map<Unit, { seq: number; viewed: boolean; ord: number }>();
   /** Units whose newest intent the server has confirmed (they stay in `confirmed` while a newer intent of another unit is still pending). */
   private acked = new Set<Unit>();
+  /** Newest key per unit this page has settled with the server (confirmed, or rolled back): what it may remove from the shared queue. */
+  private settled = new Map<Unit, number>();
   /** Keepalive sends already made by this page (`unit:ord`), and their encoded bytes: the browser's budget is shared and not refilled. */
   private kaSent = new Set<string>();
   private kaBytes = 0;
@@ -121,18 +131,40 @@ export class ViewedStore {
       const mine = todo.filter(([, l]) => l.viewed === value);
       let i = 0;
       while (i < mine.length) {
-        // grow a body while the (generous) size estimate allows; at least one unit per body
-        let n = 0;
-        let est = 60;
-        while (i + n < mine.length && (n === 0 || est + 2 * mine[i + n]![0].length + 40 < KA_BODY)) est += 2 * mine[i + n++]![0].length + 40;
+        // The largest slice whose REAL encoded body (UTF-8 bytes) fits one keepalive body. An entry that cannot fit a body alone is never
+        // sent by keepalive: it stays queued, unmarked, for the next page's normal replay.
+        const fits = (n: number) => bytesOf(this.build(s, mine.slice(i, i + n).map(([u]) => u), value)) <= KA_BODY;
+        let lo = 0;
+        let hi = Math.min(mine.length - i, 500);
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2);
+          if (fits(mid)) lo = mid;
+          else hi = mid - 1;
+        }
+        const n = lo;
+        if (n === 0) {
+          i++;
+          continue;
+        }
         const slice = mine.slice(i, i + n);
         const body = this.build(s, slice.map(([u]) => u), value);
-        const size = JSON.stringify(body).length;
-        if (this.kaBytes + size > KA_TOTAL) return; // the rest stays queued for the next page
-        if (!viewedKeepalive(body)) return; // cannot send now (e.g. bootstrap pending): everything stays queued
-        this.kaBytes += size;
-        for (const [u, l] of slice) this.kaSent.add(`${u}:${l.ord}`);
+        const size = bytesOf(body);
         i += n;
+        if (this.kaBytes + size > KA_TOTAL) return; // the page-wide budget is used up: the rest stays queued for the next page
+        const marks = slice.map(([u, l]) => `${u}:${l.ord}`);
+        let ok = false;
+        try {
+          // a rejected send (now or later) unmarks these intents again so a later flush or replay retries them
+          ok = viewedKeepalive(body, () => {
+            marks.forEach((m) => this.kaSent.delete(m));
+            this.kaBytes = Math.max(0, this.kaBytes - size);
+          });
+        } catch {
+          ok = false;
+        }
+        if (!ok) return; // cannot send now (e.g. bootstrap pending): everything stays queued
+        this.kaBytes += size;
+        marks.forEach((m) => this.kaSent.add(m));
       }
     }
   }
@@ -161,18 +193,25 @@ export class ViewedStore {
    * re-targeted: for a moved head the existing "PR updated" notice is shown.
    */
   resume(s: ApiState): Promise<"none" | boolean> {
-    const q = this.readQueue();
-    if (!q) return Promise.resolve("none");
-    this.clearQueue();
-    if (q.binding !== (s.binding ?? null) || q.head !== s.pr.headRefOid) {
-      if (q.binding === (s.binding ?? null)) this.onStale({ indexedHead: q.head, prHead: s.pr.headRefOid });
-      else this.onError("Viewed changes from another review were not saved and were discarded.");
-      return Promise.resolve(false);
+    const file = this.readQueue();
+    const binding = s.binding ?? null;
+    // A group for the same review but another head can never be applied (the server answers 409): drop it, with the existing notice.
+    // A group for another review stays as it is: the page that owns it handles it; nothing of it is sent from here.
+    const stale = file.groups.filter((g) => g.binding === binding && g.head !== s.pr.headRefOid);
+    if (stale.length) {
+      file.groups = file.groups.filter((g) => !stale.includes(g));
+      this.writeQueue(file);
+      this.onStale({ indexedHead: stale[0]!.head, prHead: s.pr.headRefOid });
     }
+    const q = file.groups.find((g) => g.binding === binding && g.head === s.pr.headRefOid);
+    if (!q || !Object.keys(q.items).length) return Promise.resolve(stale.length ? false : "none");
     let any = false;
     for (const [u, it] of Object.entries(q.items)) {
       const cur = this.value(s, u);
-      if (cur === undefined || cur === it.v) continue; // gone from this PR, or the server already has it
+      if (cur === undefined || cur === it.v) {
+        this.settled.set(u, Math.max(this.settled.get(u) ?? 0, it.o)); // gone from this PR, or the server already has it: nothing to replay
+        continue;
+      }
       if (!this.confirmed.has(u)) this.confirmed.set(u, cur);
       this.setLocal(s, u, it.v);
       this.latest.set(u, { seq: ++this.seq, viewed: it.v, ord: it.o });
@@ -180,7 +219,10 @@ export class ViewedStore {
       this.pending.set(u, it.v);
       any = true;
     }
-    if (!any) return Promise.resolve(true);
+    if (!any) {
+      this.persist();
+      return Promise.resolve(true);
+    }
     this.refreshDerived(s);
     this.emit();
     return new Promise<boolean>((res) => {
@@ -190,42 +232,58 @@ export class ViewedStore {
   }
 
   // ---- durable queue: the unconfirmed intents (latest per unit), until the server confirms them ----
-  private readQueue(): QueueFile | null {
+  private readQueue(): QueueFile {
+    const empty: QueueFile = { v: 2, groups: [] };
     try {
       const j = JSON.parse(session().getItem(QUEUE_KEY) ?? "null") as QueueFile | null;
-      if (!j || j.v !== 1 || typeof j.head !== "string" || !j.items || typeof j.items !== "object") return null;
-      const items: Record<string, Queued> = {};
-      for (const [u, it] of Object.entries(j.items)) {
-        if (/^[fp]:/.test(u) && typeof it?.v === "boolean" && Number.isSafeInteger(it.o) && it.o > 0) items[u] = { v: it.v, o: it.o };
+      if (!j || j.v !== 2 || !Array.isArray(j.groups)) return empty;
+      const groups: QueueGroup[] = [];
+      for (const g of j.groups) {
+        if (typeof g?.head !== "string" || !g.items || typeof g.items !== "object") continue;
+        const items: Record<string, Queued> = {};
+        for (const [u, it] of Object.entries(g.items)) {
+          if (/^[fp]:/.test(u) && typeof it?.v === "boolean" && Number.isSafeInteger(it.o) && it.o > 0) items[u] = { v: it.v, o: it.o };
+        }
+        groups.push({ binding: typeof g.binding === "string" ? g.binding : null, head: g.head, items });
       }
-      return { v: 1, binding: typeof j.binding === "string" ? j.binding : null, head: j.head, items };
+      return { v: 2, groups };
     } catch {
-      return null;
+      return empty;
     }
   }
-  private clearQueue() {
+  private writeQueue(f: QueueFile) {
     try {
-      session().removeItem(QUEUE_KEY);
+      const groups = f.groups.filter((g) => Object.keys(g.items).length);
+      if (groups.length) session().setItem(QUEUE_KEY, JSON.stringify({ v: 2, groups } satisfies QueueFile));
+      else session().removeItem(QUEUE_KEY);
     } catch {
-      /* ignore */
+      /* quota: the in-memory queue still works */
     }
   }
   private unconfirmed(): Unit[] {
     return [...this.confirmed.keys()].filter((u) => !this.acked.has(u) && this.latest.has(u));
   }
+  private settle(u: Unit, ord: number | undefined) {
+    if (ord) this.settled.set(u, Math.max(this.settled.get(u) ?? 0, ord));
+  }
+  /**
+   * Read-merge-write: other pages of this tab share the file (a bfcached page may persist after a later page queued something), so this page
+   * only ever (a) raises an entry to its own newer key and (b) removes an entry it has itself settled with the server at a key >= the stored
+   * one. Entries it did not create or settle, and groups of other reviews or heads, are left exactly as they are.
+   */
   private persist() {
     const s = this.getState();
-    const items: Record<string, Queued> = {};
+    if (!s) return;
+    const file = this.readQueue();
+    const binding = s.binding ?? null;
+    let g = file.groups.find((x) => x.binding === binding && x.head === s.pr.headRefOid);
+    if (!g) file.groups.push((g = { binding, head: s.pr.headRefOid, items: {} }));
+    for (const [u, o] of this.settled) if (g.items[u] && g.items[u]!.o <= o) delete g.items[u];
     for (const u of this.unconfirmed()) {
       const l = this.latest.get(u)!;
-      items[u] = { v: l.viewed, o: l.ord };
+      if (!g.items[u] || g.items[u]!.o < l.ord) g.items[u] = { v: l.viewed, o: l.ord };
     }
-    if (!s || !Object.keys(items).length) return this.clearQueue();
-    try {
-      session().setItem(QUEUE_KEY, JSON.stringify({ v: 1, binding: s.binding ?? null, head: s.pr.headRefOid, items } satisfies QueueFile));
-    } catch {
-      /* quota: the in-memory queue still works */
-    }
+    this.writeQueue(file);
   }
 
   /**
@@ -367,6 +425,7 @@ export class ViewedStore {
       const was = this.confirmed.get(u);
       if (was !== undefined) {
         this.setLocal(s, u, was);
+        this.settle(u, this.latest.get(u)?.ord);
         this.confirmed.delete(u);
         this.latest.delete(u);
         rolled = true;
@@ -391,11 +450,13 @@ export class ViewedStore {
     }
     this.requests++;
     const body = this.build(s, units, viewed);
+    const sentOrd = new Map(units.map((u) => [u, this.latest.get(u)?.ord ?? 0] as const));
     try {
       const r = await api.viewed(body);
       if (this.disposed) return true;
       for (const u of units) {
         this.confirmed.set(u, viewed);
+        this.settle(u, sentOrd.get(u));
         if ((this.latest.get(u)?.seq ?? 0) === seqs.get(u)) this.acked.add(u); // no newer intent: the server has this unit's newest word
       }
       for (const f of r.files) {

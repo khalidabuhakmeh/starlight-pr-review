@@ -161,15 +161,24 @@ async function call<T>(endpoint: string, query?: Record<string, string | number>
  * binding as every other write, so the server's gate, binding check and per-PR mutex apply unchanged. Returns false when it could not
  * be sent (no bootstrap yet / no binding / mock mode).
  */
-export function viewedKeepalive(req: ViewedRequest): boolean {
+export function viewedKeepalive(req: ViewedRequest, onFail?: () => void): boolean {
   if (isMock() || !bootDone || binding === undefined) return false;
   const { secret, prefix } = bootDone;
-  void fetch(prefix + "/viewed", {
-    method: "POST",
-    keepalive: true,
-    headers: { "x-pr-review-secret": secret, [BINDING_HEADER]: binding, "content-type": "application/json" },
-    body: JSON.stringify(req),
-  }).catch(() => {});
+  try {
+    void fetch(prefix + "/viewed", {
+      method: "POST",
+      keepalive: true,
+      headers: { "x-pr-review-secret": secret, [BINDING_HEADER]: binding, "content-type": "application/json" },
+      body: JSON.stringify(req),
+    }).then(
+      (r) => {
+        if (r.status >= 500) onFail?.(); // 4xx (incl. 409 stale page) cannot be fixed by retrying
+      },
+      () => onFail?.(),
+    );
+  } catch {
+    return false; // synchronous rejection (TypeError): nothing was sent
+  }
   return true;
 }
 

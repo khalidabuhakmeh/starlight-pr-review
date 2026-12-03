@@ -248,14 +248,15 @@ describe("POST /viewed ordered intents (ords)", () => {
     const r = (await t.post({ paths: [names[0]!], viewed: false })).body as ViewedResponse;
     expect(r.files[0]).toMatchObject({ viewed: false });
   });
-  it("validates ords: object, one key per entry and no others, positive safe integers, not in the far future", async () => {
+  it("validates ords: object, one key per entry and no others, positive safe integers, not more than a minute ahead", async () => {
     const t = build();
     const p = names[0]!;
     const bad = (ords: unknown) => t.post({ paths: [p], viewed: true, ords });
-    for (const ords of [null, [], "x", {}, { [key(p)]: "1" }, { [key(p)]: 0 }, { [key(p)]: -3 }, { [key(p)]: 1.5 }, { [key(p)]: Number.MAX_SAFE_INTEGER + 2 }, { [key(p)]: Date.now() + 10 * 86_400_000 }, { [key(p)]: 5, [key(names[1]!)]: 6 }, { [`f:${p}`]: 5 }]) {
+    for (const ords of [null, [], "x", {}, { [key(p)]: "1" }, { [key(p)]: 0 }, { [key(p)]: -3 }, { [key(p)]: 1.5 }, { [key(p)]: Number.MAX_SAFE_INTEGER + 2 }, { [key(p)]: Date.now() + 10 * 86_400_000 }, { [key(p)]: Date.now() + 120_000 }, { [key(p)]: 5, [key(names[1]!)]: 6 }, { [`f:${p}`]: 5 }]) {
       expect((await bad(ords)).status, JSON.stringify(ords)).toBe(422);
     }
     expect((await bad({ [key(p)]: 5 })).status).toBe(200);
+    expect((await bad({ [key(p)]: Date.now() + 30_000 })).status).toBe(200); // small skew is fine
   });
   it("a head that moved still answers 409 for an ordered request; the key is not consumed", async () => {
     const t = build({ heads: { pr: NEWER } });

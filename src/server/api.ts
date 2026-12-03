@@ -1174,14 +1174,14 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
     }
     const want = b.viewed;
     // Ordering keys (see ViewedRequest.ords): validated as input. One per entry, nothing else, positive safe integers that are not in
-    // the far future (a huge key would silence every later intent of that change).
+    // more than a minute ahead (a huge key would silence every later intent of that change).
     let ords: Map<string, number> | null = null;
     if (b.ords !== undefined) {
       const o = b.ords as unknown;
       if (!o || typeof o !== "object" || Array.isArray(o)) throw new HttpError(422, "ords must be an object");
       const want2 = new Set([...fps.map((x) => `f:${x}`), ...paths.map((x) => `p:${x}`)]);
       const keys = Object.keys(o);
-      const limit = Date.now() + 86_400_000;
+      const limit = Date.now() + 60_000; // a small clock skew only: a key far ahead would silence every later ordinary key of that change
       ords = new Map();
       for (const k of keys) {
         const v = (o as Record<string, unknown>)[k];

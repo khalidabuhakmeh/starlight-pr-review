@@ -20,7 +20,9 @@ const { goToSection } = await import("../src/client/nav.js");
 const QUEUE = "pr-review:viewed-queue";
 const fp = (i: number) => `h${i}`.padEnd(20, "0");
 const bound = (head = "h", binding = "o/r#7"): ApiState => ({ ...state(head), binding }) as ApiState;
-const queue = () => JSON.parse(sessionStorage.getItem(QUEUE) ?? "null");
+/** The queue as one group per (binding, head): `queue()` is the first group (null when the file is gone), `groups()` all of them. */
+const groups = (): Array<{ binding: string | null; head: string; items: Record<string, { v: boolean; o: number }> }> => JSON.parse(sessionStorage.getItem(QUEUE) ?? "null")?.groups ?? [];
+const queue = () => groups()[0] ?? null;
 let drawer: InstanceType<typeof Drawer> | undefined;
 const mount = async () => {
   history.replaceState(null, "", "/x/page/");
@@ -62,7 +64,7 @@ describe("ordering keys and the durable queue", () => {
     const h = hold();
     void store.set({ fingerprints: [fp(0)], viewed: true });
     void store.set({ fingerprints: [fp(1)], viewed: true });
-    expect(queue()).toMatchObject({ v: 1, binding: "o/r#7", head: "h" });
+    expect(queue()).toMatchObject({ binding: "o/r#7", head: "h" });
     expect(Object.keys(queue().items).sort()).toEqual([`f:${fp(0)}`, `f:${fp(1)}`]);
     api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 2, total: 4 } }));
     h.ok();
@@ -176,6 +178,124 @@ describe("flush: best effort, never gives anything up", () => {
   });
 });
 
+const bigState = (names: string[]) => {
+  const files = names.map((path, i) => ({ path, status: "modified", additions: 1, deletions: 0, isPage: true, url: `/s/${i}/`, diffUrl: "x", viewed: false, githubViewed: null, title: "t", hunks: [hunk(0, { fingerprint: `fp${i}`.padEnd(40, "x") })] }));
+  return { ...bound(), files, progress: { viewed: 0, total: names.length } } as unknown as ApiState;
+};
+const utf8Len = (o: unknown) => new TextEncoder().encode(JSON.stringify(o)).length;
+
+describe("keepalive budget is measured in encoded bytes and enforced before sending", () => {
+  it("non-ASCII paths near the limit: every body and the total stay under budget in UTF-8 bytes", () => {
+    const s = bigState(Array.from({ length: 400 }, (_, i) => `docs/日本語/ドキュメント/ガイド-${i}-あいうえお.md`));
+    const store = new ViewedStore(() => s, () => null);
+    hold();
+    for (const f of s.files) void store.set({ paths: [f.path], viewed: true });
+    store.flush();
+    const bodies = sent();
+    expect(bodies.length).toBeGreaterThan(0);
+    const sizes = bodies.map(utf8Len);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(16_000);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(60_000);
+    expect(Object.keys(queue()!.items)).toHaveLength(400); // nothing given up
+  });
+  it("an entry too big for any body is not sent by keepalive and stays queued (unmarked); the rest is sent", () => {
+    const s = bigState(["docs/a.md", "x".repeat(20_000) + ".md", "docs/c.md"]);
+    const store = new ViewedStore(() => s, () => null);
+    hold();
+    for (const f of s.files) void store.set({ paths: [f.path], viewed: true });
+    store.flush();
+    const all = sent().flatMap((b) => b.paths ?? []);
+    expect(all).toContain("docs/c.md");
+    expect(all.some((p) => p.startsWith("xxxx"))).toBe(false);
+    expect(Object.keys(queue()!.items)).toHaveLength(3);
+    keep.mockClear();
+    store.flush(); // nothing new to send: the oversized entry is simply left for the next page
+    expect(keep).not.toHaveBeenCalled();
+  });
+  it("a rejected keepalive (later rejection) leaves the intents retryable; a synchronous throw too", () => {
+    const { store } = setup();
+    hold();
+    void store.set({ fingerprints: [fp(0)], viewed: true });
+    void store.set({ fingerprints: [fp(1)], viewed: true });
+    keep.mockImplementationOnce(() => { throw new TypeError("blocked"); });
+    store.flush();
+    expect(keep).toHaveBeenCalledTimes(1);
+    keep.mockClear();
+    let fail: (() => void) | undefined;
+    keep.mockImplementationOnce((_b: unknown, onFail?: () => void) => { fail = onFail; return true; });
+    store.flush(); // retried after the throw
+    expect(keep).toHaveBeenCalledTimes(1);
+    store.flush(); // marked sent now: nothing again
+    expect(keep).toHaveBeenCalledTimes(1);
+    fail!(); // the browser rejected it
+    store.flush(); // retried
+    expect(keep).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("one queue shared by the pages of a tab", () => {
+  it("a restored older page persisting later does not overwrite or clear what a newer page queued; the next load replays both once", async () => {
+    // page A (will be bfcached) and page B, same review
+    const A = setup();
+    const B = setup();
+    const hA = hold(); // A: first toggle in flight
+    void A.store.set({ fingerprints: [fp(0)], viewed: true });
+    hold(); // B: its toggle stays unconfirmed; its keepalive fails too
+    keep.mockReturnValue(false);
+    void B.store.set({ fingerprints: [fp(1)], viewed: true });
+    B.store.flush();
+    B.store.dispose(); // B is discarded
+    expect(Object.keys(queue()!.items).sort()).toEqual([`f:${fp(0)}`, `f:${fp(1)}`]);
+    // back to A: it toggles another unit and persists (and then its own request is confirmed)
+    api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 1, total: 4 } }));
+    void A.store.set({ fingerprints: [fp(2)], viewed: true });
+    hA.ok();
+    await flush();
+    const left = Object.keys(queue()?.items ?? {}).sort();
+    expect(left).toContain(`f:${fp(1)}`); // B's intent survived A's persists and A's confirmations
+    expect(left).not.toContain(`f:${fp(2)}`); // A's own, confirmed, were removed
+    // next load replays B's intent exactly once
+    api.viewed.mockReset();
+    api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 2, total: 4 } }));
+    const N = setup();
+    expect(await N.store.resume(N.s)).toBe(true);
+    const sentFps = api.viewed.mock.calls.flatMap((c) => c[0].fingerprints ?? []);
+    expect(sentFps.filter((x: string) => x === fp(1))).toHaveLength(1);
+    expect(N.s.files[0]!.hunks[1]!.viewed).toBe(true);
+    expect(queue()).toBeNull();
+  });
+  it("both unconfirmed intents (A's and B's) stay queued while neither is confirmed, and both are replayed on the next load", async () => {
+    const A = setup();
+    const B = setup();
+    keep.mockReturnValue(false);
+    api.viewed.mockImplementation(() => new Promise(() => {})); // nothing is ever confirmed
+    void A.store.set({ fingerprints: [fp(0)], viewed: true });
+    void B.store.set({ fingerprints: [fp(1)], viewed: true });
+    void A.store.set({ fingerprints: [fp(2)], viewed: true }); // A persists again, after B
+    expect(Object.keys(queue()!.items).sort()).toEqual([`f:${fp(0)}`, `f:${fp(1)}`, `f:${fp(2)}`]);
+    api.viewed.mockReset();
+    api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 3, total: 4 } }));
+    const N = setup();
+    await N.store.resume(N.s);
+    const sentFps = api.viewed.mock.calls.flatMap((c) => c[0].fingerprints ?? []).sort();
+    expect(sentFps).toEqual([fp(0), fp(1), fp(2)]);
+    expect(N.s.files[0]!.hunks.slice(0, 3).every((h) => h.viewed)).toBe(true);
+  });
+  it("a rollback removes only its own entry (at its own key), not a newer one from another page", async () => {
+    const A = setup();
+    const B = setup();
+    keep.mockReturnValue(false);
+    api.viewed.mockRejectedValueOnce({ status: 500, error: "boom" });
+    const failing = A.store.set({ fingerprints: [fp(0)], viewed: true });
+    const aKey = queue()!.items[`f:${fp(0)}`]!.o;
+    api.viewed.mockImplementation(() => new Promise(() => {}));
+    void B.store.set({ fingerprints: [fp(0)], viewed: true }); // B: a newer intent for the same unit
+    await failing; // A's older request fails and is rolled back
+    const kept = queue()!.items[`f:${fp(0)}`]!;
+    expect(kept.o).toBeGreaterThan(aKey);
+  });
+});
+
 describe("resume: replay on the next page load", () => {
   const leave = (head = "h", binding = "o/r#7") => {
     const a = setup(null, bound(head, binding));
@@ -197,19 +317,20 @@ describe("resume: replay on the next page load", () => {
     expect(b.ords[`f:${fp(1)}`]).toBe(keyOf);
     expect(queue()).toBeNull();
   });
-  it("a binding mismatch drops the intents (nothing is re-targeted) and says so", async () => {
+  it("a queue of another review stays exactly as it is: nothing of it is sent from here, no notice", async () => {
     leave("h", "o/r#7");
+    const before = sessionStorage.getItem(QUEUE);
     api.viewed.mockReset();
     const n = setup(null, bound("h", "o/r#9"));
     const errs: string[] = [];
     n.store.onError = (m) => errs.push(m);
-    expect(await n.store.resume(n.s)).toBe(false);
+    expect(await n.store.resume(n.s)).toBe("none");
     expect(api.viewed).not.toHaveBeenCalled();
-    expect(queue()).toBeNull();
-    expect(errs[0]).toMatch(/another review/);
+    expect(errs).toEqual([]);
+    expect(sessionStorage.getItem(QUEUE)).toBe(before);
     expect(n.s.files[0]!.hunks.every((h) => !h.viewed)).toBe(true);
   });
-  it("a moved head drops the intents and shows the existing PR-updated flow", async () => {
+  it("a moved head (same review) drops those intents, which could only ever 409, and shows the existing PR-updated flow", async () => {
     leave("h", "o/r#7");
     api.viewed.mockReset();
     const n = setup(null, bound("newhead", "o/r#7"));
