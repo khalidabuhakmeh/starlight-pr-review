@@ -565,9 +565,15 @@ li.change[data-flash], .dm .pdv-frame[data-flash], .dm .pdv-note[data-flash] { b
 }
 
 /* renames: "old → new" on its own line under the title; each path keeps its last segment whole and gives way in the middle */
-.fname:has(.ftail.rn) { flex-wrap: wrap; row-gap: 0; }
-.ftail.rn { display: flex; align-items: baseline; flex: 1 1 100%; overflow: hidden; }
+/* under the title, aligned with it (twisty 16 + chip 56 + two gaps), using the whole row width */
+li.file > .ftail.rn { display: flex; align-items: baseline; margin: -4px 0 4px 88px; overflow: hidden; }
 .ftail.rn .pth { display: flex; min-width: 0; flex: 0 1 auto; overflow: hidden; }
-.ftail.rn .pth-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1000 auto; } /* the directory gives way first (middle ellipsis) */
-.ftail.rn .pth-base, .ftail.rn .pth-sep, .ftail.rn .pth-arrow { flex: none; white-space: pre; } /* the last segment stays whole; only the narrowest drawer clips the end of the pair */
+.ftail.rn .pth-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1000 auto; } /* before the fit runs (or without canvas): the directory gives way first */
+.ftail.rn .pth-base, .ftail.rn .pth-sep, .ftail.rn .pth-arrow { flex: none; white-space: pre; }
 .ftail.rn .pth-arrow { color: var(--prr-muted); }
+/* fitted (rename-fit in panel.ts): each cut piece is clipped at a character boundary and followed by its own "…", so no gap is left */
+.ftail.rn.fit .pth-dir { flex: none; text-overflow: clip; white-space: pre; }
+.ftail.rn .pth-ell { display: none; flex: none; }
+.ftail.rn .pth-ell[data-on] { display: inline; }
+.ftail.rn .pth-ell::before { content: "…" / ""; } /* decorative: the text content and accessible name stay the full pair */
+.ftail.rn .pth-dir[data-cut], .ftail.rn .pth-base[data-cut] { overflow: hidden; white-space: pre; flex: none; }
