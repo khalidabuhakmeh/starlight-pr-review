@@ -332,6 +332,20 @@ export interface ViewedCas {
   base: number;
   epoch: number;
   id: string;
+  /**
+   * The id of the request in flight for this unit when this intent was queued behind it. `base` is then the version expected AFTER that
+   * request applies. If the server never applied it, it is cancelled (a tombstone) and this intent applies on `base - 1`; if it did, normal
+   * compare-and-set on `base`. A cancelled id that arrives later writes nothing.
+   */
+  supersedes?: string;
+}
+/** POST /viewed/status: did the server apply these intents (answers were lost)? */
+export interface ViewedStatusRequest {
+  queries: Array<{ unit: string; id: string }>;
+}
+export interface ViewedStatusResponse {
+  epoch: number;
+  units: Record<string, { state: "applied" | "cancelled" | "unapplied"; version: number }>;
 }
 export interface ViewedRequest {
   fingerprints?: string[];
@@ -353,6 +367,8 @@ export interface ViewedFileResult {
   syncError?: string;
   /** At least one change of this file was NOT applied because the server's version differed from the one the client based the write on (someone or something wrote it since). The toggle did not stick: the client must show the server's state. A replay of an already applied intent is not a conflict. */
   conflict?: boolean;
+  /** An entry of this request was cancelled: a newer intent superseded it before it arrived. Nothing was written. */
+  cancelled?: boolean;
 }
 export interface ViewedResponse {
   files: ViewedFileResult[];
@@ -486,6 +502,8 @@ export const API = {
   redetect: "POST /redetect",
   /** ViewedRequest -> ViewedResponse. No drift check (viewed state is not anchored to lines). */
   viewed: "POST /viewed",
+  /** ViewedStatusRequest -> ViewedStatusResponse. Whether the server applied / cancelled given intent ids (after a lost answer). */
+  viewedStatus: "POST /viewed/status",
   /** ?refresh=1 -> ThreadsResponse. Cached in memory; deliberately not part of /state. */
   threads: "GET /threads",
   /** ReplyRequest -> ReplyResponse. Drafts of kind "reply" are updated/deleted with /drafts/update and /drafts/delete. No drift check. */

@@ -19,6 +19,8 @@ import {
   type ThreadsResponse,
   type ViewedRequest,
   type ViewedResponse,
+  type ViewedStatusRequest,
+  type ViewedStatusResponse,
 } from "../shared/api.js";
 import type { ChannelStatus } from "../shared/types.js";
 import { mockState, mockThreads } from "./mock-state.js";
@@ -279,6 +281,10 @@ export const api = {
       return { threadId, isResolved: resolved, changed: true, dryRun: true };
     }
     return call<ResolveResponse>(API.threadResolve, undefined, { threadId, resolved });
+  },
+  async viewedStatus(req: ViewedStatusRequest): Promise<ViewedStatusResponse> {
+    if (isMock()) return unsupported("viewed status");
+    return call<ViewedStatusResponse>(API.viewedStatus, undefined, req);
   },
   async viewed(req: ViewedRequest): Promise<ViewedResponse> {
     if (!isMock()) return call<ViewedResponse>(API.viewed, undefined, req);

@@ -8,7 +8,7 @@ import { resolveServerAdapter } from "../adapters/defaults.js";
 import type { PrReviewAdapter } from "../adapters/types.js";
 import { createHash, randomUUID } from "node:crypto";
 import type {
-  ApiBinary, ApiFile, ApiReviewThread, ReplyRequest, ReplyResponse, ResolveRequest, ResolveResponse, ThreadsResponse, ApiHunk, ApiState, CheckoutStatus, GithubViewedState, MissingDraft, RepairResponse, StaleDraft, SubmitBlockedDetails, ViewedFileResult, ViewedProgress, ViewedRequest, ViewedResponse, ClassifyResponse, DiffResponse, ApiDiffHunk, CreateDraftRequest, CreateDraftResponse, DeleteDraftRequest, EnclosingResponse,
+  ApiBinary, ApiFile, ApiReviewThread, ReplyRequest, ReplyResponse, ResolveRequest, ResolveResponse, ThreadsResponse, ApiHunk, ApiState, CheckoutStatus, GithubViewedState, MissingDraft, RepairResponse, StaleDraft, SubmitBlockedDetails, ViewedFileResult, ViewedProgress, ViewedRequest, ViewedResponse, ViewedStatusRequest, ViewedStatusResponse, ClassifyResponse, DiffResponse, ApiDiffHunk, CreateDraftRequest, CreateDraftResponse, DeleteDraftRequest, EnclosingResponse,
   SourceResponse, SubmitRequest, SubmitResponse, UpdateDraftRequest, UpdateDraftResponse,
 } from "../shared/api.js";
 import { formatFileBody, formatLineBody, MAX_COMMENT_CHARS } from "../shared/format-body.js";
@@ -243,11 +243,11 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
   };
   let submitting = false;
   /** Viewed versions per unit, per review: optimistic concurrency for POST /viewed (see ViewedRequest.cas). */
-  const casStates = new WeakMap<object, { epoch: number; ver: Map<string, number>; applied: Map<string, string[]> }>();
+  const casStates = new WeakMap<object, { epoch: number; ver: Map<string, number>; applied: Map<string, string[]>; tomb: Map<string, string[]> }>();
   /** Per review (deps instance): a random epoch (a new server or a re-detected review gets a new one) and the version of every Viewed unit. */
   const casOf = (d: object) => {
     let c = casStates.get(d);
-    if (!c) casStates.set(d, (c = { epoch: randomInt(1, 2 ** 31 - 1), ver: new Map(), applied: new Map() }));
+    if (!c) casStates.set(d, (c = { epoch: randomInt(1, 2 ** 31 - 1), ver: new Map(), applied: new Map(), tomb: new Map() }));
     return c;
   };
 
@@ -1189,7 +1189,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       const hs = (d.index.get(p)?.hunks ?? []).map((h) => `f:${h.fingerprint!}`);
       return hs.length ? hs : [`p:${p}`];
     };
-    let cas: Map<string, { base: number; epoch: number; id: string }> | null = null;
+    let cas: Map<string, { base: number; epoch: number; id: string; supersedes?: string }> | null = null;
     if (b.cas !== undefined) {
       const o = b.cas as unknown;
       if (!o || typeof o !== "object" || Array.isArray(o)) throw new HttpError(422, "cas must be an object");
@@ -1199,10 +1199,11 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         const v = (o as Record<string, any>)[k];
         if (!wantUnits.has(k)) throw new HttpError(422, "cas has a key that is not a unit of this request");
         const int = (x: unknown, lo: number) => typeof x === "number" && Number.isSafeInteger(x) && x >= lo && x <= 2 ** 31;
-        if (!v || typeof v !== "object" || !int(v.base, 0) || !int(v.epoch, 1) || typeof v.id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(v.id)) {
-          throw new HttpError(422, "cas entries must be { base, epoch, id }");
-        }
-        cas.set(k, { base: v.base, epoch: v.epoch, id: v.id });
+        const idOk = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(x);
+        if (!v || typeof v !== "object" || !int(v.base, 0) || !int(v.epoch, 1) || !idOk(v.id)) throw new HttpError(422, "cas entries must be { base, epoch, id }");
+        if (v.supersedes !== undefined && (!idOk(v.supersedes) || v.supersedes === v.id)) throw new HttpError(422, "cas supersedes must be an id other than the entry's own");
+        if (Object.keys(v).some((x) => !["base", "epoch", "id", "supersedes"].includes(x))) throw new HttpError(422, "cas entries must be { base, epoch, id, supersedes? }");
+        cas.set(k, { base: v.base, epoch: v.epoch, id: v.id, ...(v.supersedes !== undefined ? { supersedes: v.supersedes } : {}) });
       }
       if (cas.size !== wantUnits.size) throw new HttpError(422, "cas must have one entry per unit");
     }
@@ -1230,13 +1231,25 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       // clock is involved, so delayed or reordered requests can never win over a newer write.
       const cs = casOf(d);
       const conflicts = new Set<string>();
-      const verdict = (unit: string, path: string): "apply" | "dup" | "conflict" => {
+      const cancelled = new Set<string>(); // paths with an entry whose id was cancelled by a newer intent (it never applied and never will)
+      const tombstones: Array<[string, string]> = []; // [unit, id]: recorded together with the write that cancels it
+      const verdict = (unit: string, path: string): "apply" | "dup" | "conflict" | "cancelled" => {
         if (!cas) return "apply";
         const c = cas.get(unit)!;
         if (c.epoch !== cs.epoch) return conflicts.add(path), "conflict";
+        if (cs.tomb.get(unit)?.includes(c.id)) return cancelled.add(path), "cancelled"; // superseded before it ever arrived: writes nothing
         if (cs.applied.get(unit)?.includes(c.id)) return "dup";
-        if ((cs.ver.get(unit) ?? 0) === c.base) return "apply";
-        return conflicts.add(path), "conflict";
+        let need = c.base;
+        let tomb: string | undefined;
+        if (c.supersedes && !cs.applied.get(unit)?.includes(c.supersedes)) {
+          // The intent this one was queued behind has NOT been applied (it is lost, or still on its way): it never will be. Expect the
+          // version without it, and cancel it together with this write.
+          need = c.base - 1;
+          tomb = c.supersedes;
+        }
+        if ((cs.ver.get(unit) ?? 0) !== need) return conflicts.add(path), "conflict";
+        if (tomb !== undefined && !cs.tomb.get(unit)?.includes(tomb)) tombstones.push([unit, tomb]);
+        return "apply";
       };
       const applyFps: string[] = [];
       const applyPaths: string[] = [];
@@ -1302,6 +1315,11 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         cs.ver.set(unit, (cs.ver.get(unit) ?? 0) + 1);
         if (cas) cs.applied.set(unit, [...(cs.applied.get(unit) ?? []), cas.get(unit)!.id].slice(-8));
       }
+      // tombstones only for writes that really happened (a conflicting request cancels nothing); bounded
+      for (const [unit, id] of tombstones) {
+        if (!record.includes(unit)) continue;
+        cs.tomb.set(unit, [...(cs.tomb.get(unit) ?? []), id].slice(-16));
+      }
       const st = d.store.read();
       const local = localPathsOf(st);
       const results: ViewedFileResult[] = [];
@@ -1334,7 +1352,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       for (const p of affectedAll) {
         const syncError = failed.get(p);
         const viewed = models.get(p)?.viewed ?? fileModel(d, st, d.files.find((x) => x.filename === p)!, local).viewed;
-        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(conflicts.has(p) ? { conflict: true } : {}) });
+        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(conflicts.has(p) ? { conflict: true } : {}), ...(cancelled.has(p) ? { cancelled: true } : {}) });
       }
       const all = d.files.map((f) => fileModel(d, st, f, local));
       const touched = new Set([...fps.map((x) => `f:${x}`), ...paths.flatMap(unitsOfPath)]);
@@ -1342,6 +1360,42 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       for (const u of touched) versions[u] = cs.ver.get(u) ?? 0;
       const resp: ViewedResponse = { files: results, progress: progressOf(all), epoch: cs.epoch, versions, ...(d.dryRun ? { dryRun: true } : {}) };
       return { body: resp };
+    });
+  });
+
+  /**
+   * What happened to intents whose answer was lost: for each { unit, id }, whether this server APPLIED the id, CANCELLED it (a newer intent
+   * superseded it before it arrived) or has not seen it, plus the unit's current version. Read-only, but it runs behind the write mutex so
+   * it sees every request that arrived before it. Same auth and page binding as every other route.
+   */
+  route("POST /viewed/status", async ({ body }) => {
+    const d = await deps();
+    const b = obj(body) as Partial<ViewedStatusRequest>;
+    if (!Array.isArray(b.queries) || !b.queries.length || b.queries.length > 500) throw new HttpError(422, "queries must be a non-empty array (at most 500)");
+    const known = new Set<string>();
+    for (const f of d.files) {
+      const hs = d.index.get(f.filename)?.hunks ?? [];
+      if (hs.length) hs.forEach((h) => known.add(`f:${h.fingerprint!}`));
+      else known.add(`p:${f.filename}`);
+    }
+    const seenUnits = new Set<string>();
+    for (const q of b.queries) {
+      if (!q || typeof q !== "object" || typeof q.unit !== "string" || !known.has(q.unit)) throw new HttpError(422, "unknown unit: not part of this PR");
+      if (typeof q.id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(q.id)) throw new HttpError(422, "id must be a token of 8 to 64 letters, digits, - or _");
+      if (seenUnits.has(q.unit)) throw new HttpError(422, "one query per unit");
+      seenUnits.add(q.unit);
+    }
+    return exclusive(async () => {
+      await current(d);
+      const cs = casOf(d);
+      const units: ViewedStatusResponse["units"] = {};
+      for (const q of b.queries!) {
+        units[q.unit] = {
+          state: cs.tomb.get(q.unit)?.includes(q.id) ? "cancelled" : cs.applied.get(q.unit)?.includes(q.id) ? "applied" : "unapplied",
+          version: cs.ver.get(q.unit) ?? 0,
+        };
+      }
+      return { body: { epoch: cs.epoch, units } satisfies ViewedStatusResponse };
     });
   });
 

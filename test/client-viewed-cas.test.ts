@@ -11,9 +11,9 @@ import { StateStore } from "../src/server/state.js";
 import type { ApiState, ViewedResponse } from "../src/shared/api.js";
 
 const HEAD = "a".repeat(40);
-const holder: { call?: (b: any) => Promise<ViewedResponse>; state?: () => Promise<ApiState>; keepalive: any[] } = { keepalive: [] };
+const holder: { call?: (b: any) => Promise<ViewedResponse>; state?: () => Promise<ApiState>; status?: (b: any) => Promise<any>; keepalive: any[] } = { keepalive: [] };
 vi.mock("../src/client/api.js", () => ({
-  api: { viewed: (b: any) => holder.call!(b), state: () => holder.state!() },
+  api: { viewed: (b: any) => holder.call!(b), state: () => holder.state!(), viewedStatus: (b: any) => holder.status!(b) },
   viewedKeepalive: (b: any) => { holder.keepalive.push(b); return false; }, // never "delivered": the durable queue is what counts
   isMock: () => false,
 }));
@@ -35,13 +35,14 @@ function server() {
   const routes = new Map<string, any>();
   registerApi({ route: (m: string, p: string, h: any) => routes.set(`${m} ${p}`, h), status: () => ({ enabled: true }) } as any, { root: realpathSync(mkdtempSync(join(tmpdir(), "prr-casr-"))), contentPrefix: "src/content/docs/", loadDeps: async () => deps });
   const post = async (b: any) => (await routes.get("POST /viewed")({ method: "POST", path: "/viewed", query: new URLSearchParams(), body: b })).body as ViewedResponse;
+  const status = async (b: any) => (await routes.get("POST /viewed/status")({ method: "POST", path: "/viewed/status", query: new URLSearchParams(), body: b })).body;
   const loadState = async (): Promise<ApiState> => {
     const st = (await routes.get("GET /state")({ method: "GET", path: "/state", query: new URLSearchParams() })).body as ApiState;
     // the viewed tests only need the review structure
     return JSON.parse(JSON.stringify({ ...st, files: st.files.map((f) => ({ ...f, isPage: true, url: `/${f.path}/` })) }));
   };
   const viewedOnServer = (i: number) => deps.store.read().viewedChanges[deps.index.get(names[i]!).hunks[0].fingerprint] !== undefined;
-  return { deps, post, loadState, viewedOnServer };
+  return { deps, post, status, loadState, viewedOnServer };
 }
 
 /** A page: its own state copy and store, talking to `srv`. `gate` lets a test hold a request on the "network". */
@@ -66,6 +67,7 @@ beforeEach(() => {
     return srv.post(b);
   };
   holder.state = () => srv.loadState();
+  holder.status = (b) => srv.status(b);
 });
 /** Delays the NEXT request on the network until `release()`; `delivered` resolves once the server has handled it. Later requests are not held. */
 const delayNext = () => {
@@ -155,59 +157,90 @@ describe("two pages (or a restored page) writing the same change", () => {
   });
 });
 
-describe("a request whose answer is lost (network error): it may or may not have been applied", () => {
+describe("a request whose answer is lost: the server is asked by intent id, never by version arithmetic", () => {
   /** The first request is handled by the server (`applies`) or not, and then fails on the network. */
-  const loseFirst = (applies: boolean) => {
+  const loseFirst = (applies: boolean, before?: () => Promise<void>) => {
     const inner = holder.call!;
     let first = true;
     holder.call = async (b) => {
       if (first) {
         first = false;
+        await before?.();
         if (applies) await inner(b);
         throw { status: 0, error: "network" };
       }
       return inner(b);
     };
   };
-  for (const applies of [true, false]) {
-    it(`${applies ? "applied" : "not applied"}: the user's newer intent queued behind it still ends as the final state, with no conflict`, async () => {
-      loseFirst(applies);
-      const p = await page(srv);
-      const first = p.store.set({ paths: [names[0]!], viewed: true }); // its answer is lost
-      const second = p.store.set({ paths: [names[0]!], viewed: false }); // the user's NEWEST action
-      await first;
-      await second;
-      expect(srv.viewedOnServer(0)).toBe(false); // the final state is the newest intent
-      expect(p.conflicts).toEqual([]);
-      expect(queue()).toEqual({});
-    });
-  }
-  it("a newer intent that is the same as the lost one is sent as well: the server ends with it either way", async () => {
+  it("our write was applied: the user's newer intent continues from the returned version, no conflict", async () => {
+    loseFirst(true);
+    const p = await page(srv);
+    const first = p.store.set({ paths: [names[0]!], viewed: true }); // applied, answer lost
+    const second = p.store.set({ paths: [names[0]!], viewed: false }); // the user's NEWEST action
+    await Promise.all([first, second]);
+    expect(srv.viewedOnServer(0)).toBe(false);
+    expect(p.conflicts).toEqual([]);
+    expect(queue()).toEqual({});
+  });
+  it("nothing was applied and the version is still the base: the SAME intent is sent again (same id) and applies once", async () => {
     loseFirst(false);
     const p = await page(srv);
-    const first = p.store.set({ paths: [names[0]!], viewed: true });
-    const second = p.store.set({ paths: [names[0]!], viewed: true });
-    await Promise.all([first, second]);
+    expect(await p.store.set({ paths: [names[0]!], viewed: true })).toBe(true);
     expect(srv.viewedOnServer(0)).toBe(true);
+    expect(calls).toHaveLength(1); // only the resend reached the server (the first never did)
+    expect(srv.deps.store.read().viewedChanges).not.toEqual({});
+    const unit = `f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`;
+    expect(((await srv.loadState()) as any).viewedVersions[unit]).toBe(1); // applied exactly once
+    expect(p.conflicts).toEqual([]);
+    expect(p.errors).toEqual([]);
+  });
+  it("a lost answer whose request WAS applied and then is asked about again is not applied twice", async () => {
+    loseFirst(true);
+    const p = await page(srv);
+    expect(await p.store.set({ paths: [names[0]!], viewed: true })).toBe(true);
+    const unit = `f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`;
+    expect(((await srv.loadState()) as any).viewedVersions[unit]).toBe(1);
     expect(p.conflicts).toEqual([]);
   });
-  it("if ANOTHER writer wrote the change in the meantime the next intent is not rebased: visible conflict, no overwrite", async () => {
-    const inner = holder.call!;
-    let first = true;
-    holder.call = async (b) => {
-      if (first) {
-        first = false;
-        await srv.post({ paths: [names[0]!], viewed: true }); // someone else (version 1)...
-        await srv.post({ paths: [names[0]!], viewed: false }); // ...and again (version 2): neither base nor base + 1
-        throw { status: 0, error: "network" };
-      }
-      return inner(b);
-    };
+  it("a FOREIGN write took the version base + 1 and ours did not apply: visible conflict, the other page's write is NOT overwritten", async () => {
+    const other = await page(srv);
+    loseFirst(false, async () => {
+      // while our request is lost, another page writes the same change (version 1)
+      await srv.post({ paths: [names[0]!], viewed: true, cas: { [`f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`]: { base: 0, epoch: (await srv.loadState()).viewedEpoch!, id: "other-page-id" } } });
+    });
     const p = await page(srv);
-    const a = p.store.set({ paths: [names[0]!], viewed: true });
-    const b = p.store.set({ paths: [names[0]!], viewed: false });
-    await Promise.all([a, b]);
+    const first = p.store.set({ paths: [names[0]!], viewed: true });
+    const second = p.store.set({ paths: [names[0]!], viewed: false }); // would overwrite the other page's write if it were rebased
+    await Promise.all([first, second]);
+    expect(p.conflicts.length).toBeGreaterThan(0);
+    expect(srv.viewedOnServer(0)).toBe(true); // the other page's mark stands
+    expect(queue()).toEqual({});
+    void other;
+  });
+  it("a foreign write and no newer intent: the lost request is dropped with a visible conflict, nothing is sent", async () => {
+    loseFirst(false, async () => {
+      await srv.post({ paths: [names[0]!], viewed: true });
+    });
+    const p = await page(srv);
+    expect(await p.store.set({ paths: [names[0]!], viewed: true })).toBe(false);
     expect(p.conflicts).toEqual([[names[0]]]);
+    expect(calls).toHaveLength(0);
+    expect(queue()).toEqual({});
+  });
+  it("another epoch (a restarted server) is a visible conflict, never a resend", async () => {
+    loseFirst(false);
+    holder.status = async (b) => { const r = await srv.status(b); return { ...r, epoch: r.epoch + 1 }; };
+    const p = await page(srv);
+    expect(await p.store.set({ paths: [names[0]!], viewed: true })).toBe(false);
+    expect(p.conflicts).toEqual([[names[0]]]);
+    expect(calls).toHaveLength(0);
+  });
+  it("if the server cannot be asked, the failure is reported as before", async () => {
+    loseFirst(false);
+    holder.status = async () => { throw { status: 0, error: "down" }; };
+    const p = await page(srv);
+    expect(await p.store.set({ paths: [names[0]!], viewed: true })).toBe(false);
+    expect(p.errors[0]).toMatch(/Could not save/);
   });
 });
 
@@ -226,7 +259,7 @@ describe("durable queue and server restarts", () => {
       await delivered; // the server has applied it (no waiting on time)
     }
     A.store.dispose();
-    return entry;
+    return Object.assign(entry, { release, delivered });
   }
   it("the queued unmark is recorded on top of the version the in-flight mark will create; replayed after a delivered mark it applies", async () => {
     const entry = await dyingPage(true);
@@ -237,14 +270,22 @@ describe("durable queue and server restarts", () => {
     expect(N.conflicts).toEqual([]);
     expect(queue()).toEqual({});
   });
-  it("...and when the in-flight mark never arrived, the server already has what the queued unmark says: nothing to replay, nothing lost, nothing stuck", async () => {
+  it("the reviewer's replay scenario: mark A in flight, unmark U queued behind it; U is replayed BEFORE A arrives: U applies, A then arrives and is cancelled; unmarked, no notice, nothing queued", async () => {
     const entry = await dyingPage(false);
-    expect(entry.base).toBe(1);
-    const N = await page(srv);
+    expect(entry).toMatchObject({ v: false, base: 1, supersedes: expect.any(String) });
+    const N = await page(srv); // the next page: the server has not seen A at all
+    expect(N.state.files[0]!.hunks[0]!.viewed).toBe(false); // so the fresh state already shows U's value: it must be replayed anyway
     expect(await N.store.resume(N.state)).toBe(true);
-    expect(N.conflicts).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].cas[`f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`]).toMatchObject({ base: 1, supersedes: entry.supersedes });
     expect(srv.viewedOnServer(0)).toBe(false);
+    expect(N.conflicts).toEqual([]);
     expect(queue()).toEqual({});
+    // now the old in-flight mark finally arrives
+    entry.release();
+    await entry.delivered;
+    expect(srv.viewedOnServer(0)).toBe(false); // cancelled: it wrote nothing
+    expect(((await srv.loadState()) as any).viewedVersions[`f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`]).toBe(1);
   });
   it("a queued MARK whose base is stale (someone wrote the change meanwhile) conflicts visibly instead of overwriting", async () => {
     const A = await page(srv);

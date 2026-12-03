@@ -360,16 +360,33 @@ describe("resume: replay on the next page load", () => {
     expect(queue()).toBeNull();
     expect(n.s.files[0]!.hunks.every((h) => !h.viewed)).toBe(true);
   });
-  it("intents the fresh state already has, or whose change is gone, are not replayed", async () => {
+  it("an intent is replayed even when the fresh state already shows its value (it may be the correction that cancels an earlier request); a change that is gone is not", async () => {
     leave();
     api.viewed.mockReset();
     const fresh = bound();
-    fresh.files[0]!.hunks[0]!.viewed = true; // the keepalive got through
+    fresh.files[0]!.hunks[0]!.viewed = true; // the first request got through
+    fresh.files[0]!.hunks = fresh.files[0]!.hunks.filter((h) => h.fingerprint !== fp(1)); // fp(1) no longer exists in this PR
     const n = new ViewedStore(() => fresh, () => null);
     api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 2, total: 4 } }));
     await n.resume(fresh);
     const sentFps = api.viewed.mock.calls.flatMap((c) => c[0].fingerprints ?? []);
-    expect(sentFps).toEqual([fp(1)]);
+    expect(sentFps).toEqual([fp(0)]);
+  });
+  it("a queued intent that waits behind an in-flight request is stored and sent with `supersedes` = that request's id", async () => {
+    const { store } = setup();
+    hold();
+    void store.set({ fingerprints: [fp(0)], viewed: true });
+    const inflightId = api.viewed.mock.calls[0]![0].cas[`f:${fp(0)}`].id;
+    void store.set({ fingerprints: [fp(0)], viewed: false });
+    expect(queue()!.items[`f:${fp(0)}`]).toMatchObject({ v: false, base: 1, supersedes: inflightId });
+    store.flush();
+    expect(sent()[0]!.cas[`f:${fp(0)}`]).toMatchObject({ base: 1, supersedes: inflightId });
+    // the next page replays it with the same supersedes
+    api.viewed.mockReset();
+    api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 0, total: 4 } }));
+    const n = setup();
+    await n.store.resume(n.s);
+    expect(api.viewed.mock.calls[0]![0].cas[`f:${fp(0)}`]).toMatchObject({ base: 1, supersedes: inflightId });
   });
 });
 

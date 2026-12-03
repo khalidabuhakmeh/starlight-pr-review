@@ -33,7 +33,10 @@ interface Queued {
   base: number;
   epoch: number;
   id: string;
+  /** The id of the request that was in flight for this unit when this intent was queued behind it (see ViewedCas.supersedes). */
+  supersedes?: string;
 }
+type Entry = { base: number; epoch: number; id: string; supersedes?: string };
 interface QueueGroup {
   binding: string | null;
   head: string;
@@ -65,12 +68,10 @@ export class ViewedStore {
 
   private seq = 0;
   /** Newest local intent per unit. */
-  private latest = new Map<Unit, { seq: number; viewed: boolean; id: string; base?: number; epoch?: number }>();
+  private latest = new Map<Unit, { seq: number; viewed: boolean; id: string; base?: number; epoch?: number; supersedes?: string }>();
   /** The request in flight, per unit: which intent it carries and the version it was based on. Per unit there is never more than one. */
-  private inflight = new Map<Unit, { seq: number; base: number }>();
-  /** Units of a request that failed with an UNKNOWN outcome (network error, 5xx): it may or may not have been applied. Maps to the base it was sent with. */
-  private doubt = new Map<Unit, number>();
-  /** Units whose newest intent must be sent even if it equals the value the server was last known to have (the server may have changed it in a request whose answer was lost). */
+  private inflight = new Map<Unit, { seq: number; base: number; id: string }>();
+  /** Units whose newest intent must be sent even if it equals the value the server was last known to have (a replayed intent may be what cancels an earlier one still in flight). */
   private unsure = new Set<Unit>();
   /** Units whose newest intent the server has confirmed (they stay in `confirmed` while a newer intent of another unit is still pending). */
   private acked = new Set<Unit>();
@@ -206,13 +207,16 @@ export class ViewedStore {
     let any = false;
     for (const [u, it] of Object.entries(q.items)) {
       const cur = this.value(s, u);
-      if (cur === undefined || cur === it.v) {
-        this.myIds.add(it.id); // gone from this PR, or the server already has it: nothing to replay, and this page may remove the entry
+      // An entry is never discarded because the value already matches: it may be the correction that cancels an earlier request still on its
+      // way. Only a change that no longer exists in this PR has nothing to replay. Sending it is safe: the server decides by version and id.
+      if (cur === undefined) {
+        this.myIds.add(it.id);
         continue;
       }
       if (!this.confirmed.has(u)) this.confirmed.set(u, cur);
       this.setLocal(s, u, it.v);
-      this.latest.set(u, { seq: ++this.seq, viewed: it.v, id: it.id, ...(it.epoch ? { base: it.base, epoch: it.epoch } : {}) });
+      this.latest.set(u, { seq: ++this.seq, viewed: it.v, id: it.id, ...(it.epoch ? { base: it.base, epoch: it.epoch, ...(it.supersedes ? { supersedes: it.supersedes } : {}) } : {}) });
+      this.unsure.add(u);
       this.myIds.add(it.id);
       this.acked.delete(u);
       this.pending.set(u, it.v);
@@ -242,7 +246,7 @@ export class ViewedStore {
         const items: Record<string, Queued> = {};
         for (const [u, it] of Object.entries(g.items)) {
           if (/^[fp]:/.test(u) && typeof it?.v === "boolean" && Number.isSafeInteger(it.base) && it.base >= 0 && Number.isSafeInteger(it.epoch) && it.epoch >= 0 && typeof it.id === "string" && it.id.length >= 8) {
-            items[u] = { v: it.v, base: it.base, epoch: it.epoch, id: it.id };
+            items[u] = { v: it.v, base: it.base, epoch: it.epoch, id: it.id, ...(typeof it.supersedes === "string" && it.supersedes.length >= 8 ? { supersedes: it.supersedes } : {}) };
           }
         }
         groups.push({ binding: typeof g.binding === "string" ? g.binding : null, head: g.head, items });
@@ -273,17 +277,21 @@ export class ViewedStore {
    * queue) is for an intent that waits behind a request in flight for the same unit: that request, if applied, raises the version by one.
    * null = the state carries no versions (mock mode): the request is unconditional.
    */
-  private entry(s: ApiState, u: Unit, predicted = false): { base: number; epoch: number; id: string } | null {
+  private entry(s: ApiState, u: Unit, predicted = false): Entry | null {
     const l = this.latest.get(u);
     if (!l) return null;
     const epoch = l.epoch ?? s.viewedEpoch;
     if (epoch === undefined) return null;
     let base = l.base ?? this.ver(s, u);
+    let supersedes = l.supersedes;
     if (predicted && l.base === undefined) {
       const f = this.inflight.get(u);
-      if (f && f.seq !== l.seq) base = f.base + 1;
+      if (f && f.seq !== l.seq) {
+        base = f.base + 1; // the version after the request in flight applies...
+        supersedes = f.id; // ...and if it never does, the server cancels it and applies this on base - 1
+      }
     }
-    return { base, epoch, id: l.id };
+    return { base, epoch, id: l.id, ...(supersedes ? { supersedes } : {}) };
   }
   /**
    * Read-merge-write: other pages of this tab share the file (a bfcached page may persist after a later page queued something), so this page
@@ -300,7 +308,7 @@ export class ViewedStore {
     for (const [u, it] of Object.entries(g.items)) if (this.myIds.has(it.id)) delete g.items[u];
     for (const u of this.unconfirmed()) {
       const l = this.latest.get(u)!;
-      const e = this.entry(s, u, true) ?? { base: 0, epoch: 0, id: l.id };
+      const e: Entry = this.entry(s, u, true) ?? { base: 0, epoch: 0, id: l.id };
       const cur = g.items[u];
       if (cur && cur.base > e.base) continue; // another page's entry for this unit is based on a newer version: keep it
       g.items[u] = { v: l.viewed, ...e };
@@ -394,14 +402,14 @@ export class ViewedStore {
    * Build the request for `units` (all with value `viewed`): whole files as `paths`, partial files as `fingerprints`, plus the
    * compare-and-set entry of every unit (see ViewedRequest.cas). `predicted`: for keepalive sends, see `entry`.
    */
-  private build(s: ApiState, units: Unit[], viewed: boolean, predicted = false) {
+  private build(s: ApiState, units: Unit[], viewed: boolean, predicted = false, override?: Map<Unit, Entry>) {
     const set = new Set(units);
     const paths: string[] = [];
     const fingerprints: string[] = [];
-    const cas: Record<string, { base: number; epoch: number; id: string }> = {};
+    const cas: Record<string, Entry> = {};
     let versioned = true;
     const note = (u: Unit) => {
-      const e = this.entry(s, u, predicted);
+      const e = override?.get(u) ?? this.entry(s, u, predicted);
       if (e) cas[u] = e;
       else versioned = false;
     };
@@ -428,7 +436,6 @@ export class ViewedStore {
       while (this.pending.size && !this.disposed) {
         const s = this.getState();
         if (!s) break;
-        if (this.doubt.size) await this.settleDoubt(s);
         // take everything pending now; units whose value the server already has are not sent
         const batch = new Map(this.pending);
         this.pending.clear();
@@ -456,24 +463,54 @@ export class ViewedStore {
   }
 
   /**
-   * A request failed without an answer: it may have been applied. Before the next request, learn the current versions of ITS units. A unit
-   * whose version is still the base, or exactly one more (the lost request was applied), continues from there; anything else (another writer)
-   * is left alone and shows up as a visible conflict. So a lost answer never turns the user's next action into a spurious conflict, and never
-   * lets it overwrite someone else's write.
+   * A request failed without an answer (network error, 5xx): it may or may not have been applied. Ask the server by INTENT ID, never by
+   * comparing version numbers (a version that moved by one may be someone else's write):
+   *  - applied: the write is ours: continue from the version the server reports;
+   *  - not applied and the version is still the base: send the SAME intent again (same id, same base; the server applies it once);
+   *  - anything else (cancelled, another version, another epoch): a visible conflict, never a silent rebase.
+   * Returns null when the server cannot be asked: the caller then reports the failure as before.
    */
-  private async settleDoubt(s: ApiState) {
-    const doubt = new Map(this.doubt);
-    this.doubt.clear();
+  private async resolveUnknown(s: ApiState, units: Unit[], viewed: boolean, seqs: Map<Unit, number>, entries: Map<Unit, Entry | null>): Promise<boolean | null> {
+    if (units.some((u) => !entries.get(u))) return null;
+    let st;
     try {
-      const fresh = await api.state();
-      if (!fresh || fresh.viewedEpoch === undefined || fresh.viewedEpoch !== s.viewedEpoch) return;
-      for (const [u, base] of doubt) {
-        const v = fresh.viewedVersions?.[u] ?? 0;
-        if (v === base || v === base + 1) s.viewedVersions = { ...(s.viewedVersions ?? {}), [u]: v };
-      }
+      st = await api.viewedStatus({ queries: units.map((u) => ({ unit: u, id: entries.get(u)!.id })) });
     } catch {
-      /* unknown: the next request carries its old base and conflicts visibly if it was wrong */
+      return null;
     }
+    if (!st || typeof st !== "object" || !st.units || this.disposed) return null;
+    const retry: Unit[] = [];
+    const lost: Unit[] = [];
+    for (const u of units) {
+      const q = st.units[u];
+      const e = entries.get(u)!;
+      if (!q || st.epoch !== e.epoch) lost.push(u);
+      else if (q.state === "applied") {
+        s.viewedVersions = { ...(s.viewedVersions ?? {}), [u]: q.version };
+        this.confirmed.set(u, viewed);
+        if ((this.latest.get(u)?.seq ?? 0) === seqs.get(u)) this.acked.add(u);
+      } else if (q.state === "unapplied" && q.version === e.base) retry.push(u);
+      else lost.push(u);
+    }
+    let ok = true;
+    if (retry.length) {
+      ok = await this.request(s, retry, viewed, new Map(retry.map((u) => [u, seqs.get(u)!] as const)), new Map(retry.map((u) => [u, entries.get(u)!] as const)), true);
+    }
+    // a lost unit with no newer local intent is dropped (never re-sent) and shown as it is on the server; one with a newer intent goes on
+    // with it (that intent keeps its stale base, so it conflicts visibly instead of overwriting)
+    const dropped = lost.filter((u) => (this.latest.get(u)?.seq ?? 0) === seqs.get(u));
+    for (const u of lost) if (!dropped.includes(u)) this.unsure.add(u); // the newer intent must still be sent, so that its conflict is shown
+    for (const u of dropped) {
+      this.confirmed.delete(u);
+      this.latest.delete(u);
+      this.acked.delete(u);
+    }
+    this.emit();
+    if (dropped.length) {
+      this.onConflict([...new Set(dropped.map((u) => this.pathOf(s, u)))]);
+      return false;
+    }
+    return ok;
   }
 
   /** Restore the server's value for units no newer intent has touched since the request was built (`force`: whatever is pending is being discarded). */
@@ -495,7 +532,7 @@ export class ViewedStore {
     }
   }
 
-  private async request(s: ApiState, units: Unit[], viewed: boolean, seqs: Map<Unit, number>): Promise<boolean> {
+  private async request(s: ApiState, units: Unit[], viewed: boolean, seqs: Map<Unit, number>, override?: Map<Unit, Entry>, retried = false): Promise<boolean> {
     // the gate is checked again right before every request: it may have closed since the intent was queued
     const why = this.blocked();
     if (why) {
@@ -507,9 +544,9 @@ export class ViewedStore {
       return false;
     }
     this.requests++;
-    const body = this.build(s, units, viewed);
-    const sentInflight = new Map(units.map((u) => [u, { seq: seqs.get(u) ?? 0, base: this.entry(s, u)?.base ?? 0 }] as const));
-    this.inflight = sentInflight;
+    const entries = new Map(units.map((u) => [u, override?.get(u) ?? this.entry(s, u)] as const));
+    const body = this.build(s, units, viewed, false, override);
+    this.inflight = new Map(units.map((u) => [u, { seq: seqs.get(u) ?? 0, base: entries.get(u)?.base ?? 0, id: entries.get(u)?.id ?? "" }] as const));
     try {
       let r;
       try {
@@ -523,7 +560,7 @@ export class ViewedStore {
       if (r.versions) s.viewedVersions = { ...(s.viewedVersions ?? {}), ...r.versions };
       // A conflict is NOT a confirmation: the server did not apply the intent because the change had been written since the version it was
       // based on. A unit with no newer local intent is dropped from the queue (never re-sent) and the page shows the server's real state.
-      const conflictPaths = new Set(r.files.filter((f) => f.conflict).map((f) => f.path));
+      const conflictPaths = new Set(r.files.filter((f) => f.conflict || f.cancelled).map((f) => f.path));
       const lost = units.filter((u) => conflictPaths.has(this.pathOf(s, u)) && (this.latest.get(u)?.seq ?? 0) === seqs.get(u));
       for (const u of units) {
         if (lost.includes(u)) {
@@ -554,10 +591,10 @@ export class ViewedStore {
     } catch (e) {
       if (this.disposed) return false;
       const er = e as ApiError;
-      if (er.status === 0 || er.status === undefined || er.status >= 500) for (const [u, f] of sentInflight) {
-          this.doubt.set(u, f.base); // outcome unknown: it may have been applied
-          if ((this.latest.get(u)?.seq ?? 0) !== f.seq) this.unsure.add(u); // a newer intent waits: send it whatever the old value was
-        }
+      if (!retried && (er.status === 0 || er.status === undefined || er.status >= 500) && [...entries.values()].every(Boolean)) {
+        const settled = await this.resolveUnknown(s, units, viewed, seqs, entries);
+        if (settled !== null) return settled;
+      }
       // roll back only the units no newer intent has touched since this request was built
       this.rollback(s, units, seqs);
       const d = er.details as { reason?: string; indexedHead?: string; prHead?: string } | undefined;

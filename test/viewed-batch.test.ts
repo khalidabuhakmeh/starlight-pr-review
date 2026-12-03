@@ -287,6 +287,88 @@ describe("POST /viewed compare-and-set (versions, no client clock)", () => {
     }
     expect((await bad({ [u]: good })).status).toBe(200);
   });
+  /** An entry that supersedes `sup` (queued behind it), based on the version expected after `sup` applies. */
+  const sendSup = (t: T, i: number, viewed: boolean, base: number, epoch: number, id: string, sup: string) =>
+    t.post({ paths: [names[i]!], viewed, cas: { [unit(t, i)]: { base, epoch, id, supersedes: sup } } });
+
+  it("supersedes, the superseded request NOT applied: the newer intent applies on base - 1, cancels it, and when it arrives later it writes nothing", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    const u = await sendSup(t, 0, false, 1, e, "unmark-0001", "oldmark-001"); // the mark (base 0) has not arrived; the unmark expects version 1 after it
+    expect(file(u).conflict).toBeUndefined();
+    expect(file(u)).toMatchObject({ viewed: false });
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 1 });
+    t.gh.calls.length = 0;
+    const late = await send(t, 0, true, 0, e, "oldmark-001"); // the delayed mark finally arrives
+    expect(file(late)).toMatchObject({ viewed: false, cancelled: true });
+    expect(file(late).conflict).toBeUndefined();
+    expect(t.gh.mutations()).toHaveLength(0);
+    expect(t.deps.store.read().viewedChanges).toEqual({});
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 1 });
+  });
+  it("supersedes, the superseded request WAS applied: normal compare-and-set on base", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    await send(t, 0, true, 0, e, "oldmark-001"); // arrived first: version 1, marked
+    const u = await sendSup(t, 0, false, 1, e, "unmark-0001", "oldmark-001");
+    expect(file(u)).toMatchObject({ viewed: false });
+    expect(file(u).conflict).toBeUndefined();
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 2 });
+    expect(file(await send(t, 0, true, 0, e, "oldmark-001")).conflict).toBeUndefined(); // the same id again: a replay, not cancelled
+  });
+  it("supersedes with a wrong expectation is a conflict that cancels nothing", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    await send(t, 0, true, 0, e, "someone-else"); // another writer: version 1
+    await send(t, 0, false, 1, e, "someone-els2"); // version 2
+    const u = await sendSup(t, 0, false, 1, e, "unmark-0001", "oldmark-001"); // expects version 0 without the mark: it is 2
+    expect(file(u).conflict).toBe(true);
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 2 });
+    expect(file(await send(t, 0, true, 2, e, "oldmark-001")).cancelled).toBeUndefined(); // not cancelled: it was never tombstoned
+  });
+  it("tombstones and applied ids are bounded (16 / 8 per unit); /viewed/status reports applied, cancelled and unapplied by id", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    const id = (p: string, n: number) => `${p}-${String(n).padStart(4, "0")}`;
+    for (let i = 0; i < 20; i++) expect(file(await sendSup(t, 0, i % 2 === 0, i + 1, e, id("apply", i), id("lost", i))).conflict).toBeUndefined();
+    const q = (ids: string[]) => t.fake.call("POST /viewed/status", { queries: ids.map((x) => ({ unit: unit(t, 0), id: x })).slice(0, 1) });
+    const state = async (x: string) => ((await q([x])).body as any).units[unit(t, 0)];
+    expect(await state(id("apply", 19))).toEqual({ state: "applied", version: 20 });
+    expect(await state(id("apply", 12))).toMatchObject({ state: "applied" }); // the last 8 applied ids are 12..19
+    expect((await state(id("apply", 11))).state).toBe("unapplied"); // ...so 11 is out of the window
+    expect(await state(id("lost", 19))).toMatchObject({ state: "cancelled" });
+    expect(await state(id("lost", 4))).toMatchObject({ state: "cancelled" }); // the last 16 tombstones are 4..19
+    expect((await state(id("lost", 3))).state).toBe("unapplied"); // 3 aged out
+  });
+  it("validates supersedes: an id other than its own, nothing else in the entry, and only inside cas", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    const u = unit(t, 0);
+    const good = { base: 1, epoch: e, id: "intent-0001", supersedes: "intent-0000" };
+    const bad = (c: unknown) => t.post({ paths: [names[0]!], viewed: true, cas: { [u]: c } });
+    for (const c of [{ ...good, supersedes: "short" }, { ...good, supersedes: 12345678 }, { ...good, supersedes: "has space!!" }, { ...good, supersedes: good.id }, { ...good, extra: 1 }, { ...good, supersedes: null }]) {
+      expect((await bad(c)).status, JSON.stringify(c)).toBe(422);
+    }
+    expect((await bad(good)).status).toBe(200);
+  });
+  it("POST /viewed/status validates its input and answers for the current epoch", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    const call = (b: unknown) => t.fake.call("POST /viewed/status", b);
+    const u = unit(t, 0);
+    for (const b of [{}, { queries: [] }, { queries: "x" }, { queries: [{ unit: "f:nope", id: "intent-0001" }] }, { queries: [{ unit: u, id: "bad" }] }, { queries: [{ unit: u, id: "intent-0001" }, { unit: u, id: "intent-0002" }] }, { queries: [null] }, { queries: Array.from({ length: 501 }, (_, i) => ({ unit: u, id: `intent-${i}00` })) }]) {
+      expect((await call(b)).status, JSON.stringify(b).slice(0, 60)).toBe(422);
+    }
+    const ok = await call({ queries: [{ unit: u, id: "intent-0001" }] });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ epoch: e, units: { [u]: { state: "unapplied", version: 0 } } });
+  });
   it("a head that moved still answers 409 for a versioned request and consumes nothing", async () => {
     const t = build({ heads: { pr: NEWER } });
     const e = await epochOf(t);
