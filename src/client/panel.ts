@@ -124,23 +124,38 @@ function pathSpan(p: string): HTMLElement {
   w.append(el("span", "pth-base", trimmed.slice(i + 1) + (trimmed === p ? "" : "/")), el("span", "pth-ell pth-ell-base"));
   return w;
 }
-export function renameTail(from: string, to: string): HTMLElement {
+export function renameTail(from: string, to: string, fits?: RenameFits): HTMLElement {
   const t = el("span", "ftail rn");
   t.append(pathSpan(from), el("span", "pth-arrow", " → "), pathSpan(to));
-  watchRename(t);
+  fits?.watch(t);
   return t;
+}
+
+// ---- grapheme-safe cutting: a cut never splits a surrogate pair or detaches a combining mark
+let segmenter: Intl.Segmenter | null | undefined;
+const segCache = new Map<string, string[]>();
+/** The text as user-perceived characters (grapheme clusters; code points where Intl.Segmenter is missing). Cached per string. */
+export function graphemes(text: string): string[] {
+  let r = segCache.get(text);
+  if (r) return r;
+  if (segmenter === undefined) segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  r = segmenter ? [...segmenter.segment(text)].map((x) => x.segment) : Array.from(text);
+  if (segCache.size >= 500) segCache.clear(); // paths come from one PR: this only bounds a very long session
+  segCache.set(text, r);
+  return r;
 }
 
 /** Width in px of a string in the tail's font. */
 export type Measure = (text: string) => number;
 
-/** Largest prefix length n of `text` with measure(prefix) + ell <= budget (0 when even one character does not fit). */
+/** Largest number n of grapheme clusters of `text` with measure(first n) + ell <= budget (0 when even one does not fit). */
 function prefixFor(text: string, budget: number, ell: number, m: Measure): number {
+  const g = graphemes(text);
   let lo = 0;
-  let hi = text.length;
+  let hi = g.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (m(text.slice(0, mid)) + ell <= budget) lo = mid;
+    if (m(g.slice(0, mid).join("")) + ell <= budget) lo = mid;
     else hi = mid - 1;
   }
   return lo;
@@ -177,7 +192,7 @@ export function fitRename(tail: HTMLElement, avail: number, m: Measure): 1 | 2 |
       ellNode.removeAttribute("data-on");
       return;
     }
-    node.style.width = `${m((node.textContent ?? "").slice(0, n))}px`;
+    node.style.width = `${m(graphemes(node.textContent ?? "").slice(0, n).join(""))}px`;
     node.setAttribute("data-cut", String(n));
     ellNode.setAttribute("data-on", "");
   };
@@ -229,22 +244,49 @@ function measureFor(tail: HTMLElement): Measure | undefined {
   return (text) => ctx.measureText(text).width;
 }
 
-let rnObserver: ResizeObserver | undefined;
-/** Re-fit a rename tail whenever its width changes (drawer resize, row layout). Only renamed rows are observed, one shared observer. */
-function watchRename(tail: HTMLElement) {
-  if (typeof ResizeObserver === "undefined") return;
-  rnObserver ??= new ResizeObserver((entries) => {
-    for (const e of entries) {
-      const t = e.target as HTMLElement;
-      if (!t.isConnected) {
-        rnObserver!.unobserve(t);
-        continue;
+/**
+ * Re-fits rename tails when their width changes (drawer resize, row layout). Owned by one Panel: it observes only that panel's current rename rows,
+ * lets go of rows that are replaced, and disconnects on dispose, so no removed row is kept alive.
+ */
+export class RenameFits {
+  private ro?: ResizeObserver;
+  private tails = new Set<HTMLElement>();
+  private dead = false;
+  /** The rows currently observed (for tests and debugging). */
+  get observed(): ReadonlySet<HTMLElement> {
+    return this.tails;
+  }
+  watch(tail: HTMLElement) {
+    if (this.dead || typeof ResizeObserver === "undefined") return;
+    this.ro ??= new ResizeObserver((entries) => {
+      for (const e of entries) {
+        const t = e.target as HTMLElement;
+        if (!this.tails.has(t) || !t.isConnected) continue;
+        const m = measureFor(t);
+        if (m && e.contentRect.width > 0) fitRename(t, e.contentRect.width, m);
       }
-      const m = measureFor(t);
-      if (m && e.contentRect.width > 0) fitRename(t, e.contentRect.width, m);
-    }
-  });
-  rnObserver.observe(tail);
+    });
+    this.tails.add(tail);
+    this.ro.observe(tail);
+  }
+  /** Stop observing every tail inside `root` (call before the rows are replaced). */
+  releaseWithin(root: Element) {
+    for (const t of [...this.tails]) if (root.contains(t)) this.unwatch(t);
+  }
+  /** Stop observing every tail that is not inside `root` (rows that were built but replaced or never attached). */
+  keepOnly(root: Element) {
+    for (const t of [...this.tails]) if (!root.contains(t)) this.unwatch(t);
+  }
+  private unwatch(t: HTMLElement) {
+    this.tails.delete(t);
+    this.ro?.unobserve(t);
+  }
+  dispose() {
+    this.dead = true;
+    this.tails.clear();
+    this.ro?.disconnect();
+    this.ro = undefined;
+  }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -296,6 +338,8 @@ export class Panel {
   private filterInput = el("input", "filter");
   private goCurrent = el("button", "go-current", "Current page");
   private lists = el("div", "lists");
+  /** Observes this panel's rename rows only; released with the rows, disconnected on dispose. */
+  readonly fits = new RenameFits();
 
   constructor(private deps: PanelDeps) {
     try {
@@ -354,6 +398,7 @@ export class Panel {
   /** Panel (and drawer) teardown: nothing may keep observing, fetching or holding object URLs. */
   dispose() {
     this.pruneWidgets(new Set());
+    this.fits.dispose();
   }
 
   /** Expand the file and open the change's source diff in the modal (also used when a change has nothing to point at on the page). */
@@ -482,7 +527,9 @@ export class Panel {
     });
     frag.append(toggle);
     if (this.ui.viewedOpen && !toggle.hidden) frag.append(this.groupedList(viewed, "viewed"));
+    this.fits.releaseWithin(this.lists); // unobserve the old rows before they are dropped
     this.lists.replaceChildren(frag);
+    this.fits.keepOnly(this.lists);
     this.pruneWidgets(new Set([...this.lists.querySelectorAll<HTMLElement>("li.file[data-path]")].map((li) => li.dataset.path!)));
     this.markCurrent();
     if (sc && top) sc.scrollTop = top;
@@ -579,14 +626,17 @@ export class Panel {
     else if (f.githubViewed === "DISMISSED") head.append(Object.assign(el("span", "gh-viewed dismissed", "GH changed"), { title: "Viewed on GitHub, but the file changed since" }));
     head.append(counts, fileCheck); // the Viewed toggle sits at the right edge, like GitHub's
     li.append(head);
-    if (pair) li.append(renameTail(pair[0], pair[1])); // its own line under the title, with the width of the whole row (not what the counts leave over)
+    if (pair) li.append(renameTail(pair[0], pair[1], this.fits)); // its own line under the title, with the width of the whole row (not what the counts leave over)
     if (!f.isPage) this.appendPreview(li, f);
     const err = this.deps.viewed?.syncErrors.get(f.path);
     if (err) li.append(Object.assign(el("div", "banner err", `Saved here, but GitHub's Viewed state did not sync: ${err}`), { role: "alert" }));
     if (canExpand) {
       tw.addEventListener("click", () => {
         this.toggleIn(list, f.path);
-        li.replaceWith(this.row(f, isCurrent, bucket));
+        this.fits.releaseWithin(li);
+        const next = this.row(f, isCurrent, bucket);
+        li.replaceWith(next);
+        this.fits.keepOnly(this.lists);
         this.markCurrent();
       });
       head.classList.add("clickable");

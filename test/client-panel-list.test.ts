@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiFile } from "../src/shared/api.js";
-import { fileSection, fileTail, fileTitle, fitRename, groupFiles, matchesFilter, Panel, renameTail } from "../src/client/panel.js";
+import { fileSection, fileTail, fileTitle, fitRename, graphemes, groupFiles, matchesFilter, Panel, renameTail } from "../src/client/panel.js";
 
 const f = (path: string, url: string | undefined, extra: Record<string, unknown> = {}): ApiFile =>
   ({ path, url, isPage: !!url, status: "modified", additions: 1, deletions: 0, diffUrl: "https://x", hunks: [], viewed: false, githubViewed: null, ...extra }) as ApiFile;
@@ -88,6 +88,108 @@ describe("file list labels", () => {
       fitRename(t, 80, m);
       expect(cuts(t)).toEqual([null, null, null, null]);
       expect(t.textContent).toBe(full);
+    });
+  });
+  describe("rename fit never splits a character", () => {
+    const m = (t: string) => Array.from(t).length; // 1px per code point
+    const cases: Array<[string, string, string]> = [
+      ["emoji", "/docs/🎉-party/notes/", "/docs/other/place/"],
+      ["combining mark", "/docs/cafe\u0301-menu/notes/", "/docs/other/place/"],
+      ["CJK", "/文档/指南/迁移/", "/文档/新的/指南/"],
+      ["flag + ZWJ family", "/docs/🇩🇪-🧑‍🧑‍🧒‍🧒/notes/", "/docs/x/y/"],
+    ];
+    for (const [name, from, to] of cases) {
+      it(`${name}: at every width the visible prefix ends on a cluster boundary`, () => {
+        for (let avail = 1; avail <= 40; avail++) {
+          const t = renameTail(from, to);
+          fitRename(t, avail, m);
+          for (const piece of t.querySelectorAll<HTMLElement>("[data-cut]")) {
+            const g = graphemes(piece.textContent ?? "");
+            const n = Number(piece.getAttribute("data-cut"));
+            const prefix = g.slice(0, n).join("");
+            expect(prefix).not.toMatch(/[\uD800-\uDBFF]$/); // no lone high surrogate
+            expect(prefix).not.toMatch(/(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/); // no lone low surrogate
+            expect(g.slice(n).join("")).not.toMatch(/^[\p{M}\u200D\uFE0F]/u); // nothing detached from its base is left at the cut
+            expect(prefix + g.slice(n).join("")).toBe(piece.textContent); // the text itself is never rewritten
+          }
+        }
+      });
+    }
+    it("a cut lands between clusters: the emoji is kept whole or dropped whole", () => {
+      const t = renameTail("/docs/🎉-party/notes/", "/z/");
+      fitRename(t, 12, m);
+      const dir = t.querySelector<HTMLElement>(".pth-dir")!;
+      const g = graphemes(dir.textContent!);
+      expect(g[6]).toBe("🎉");
+      const kept = g.slice(0, Number(dir.getAttribute("data-cut")));
+      expect(kept.includes("🎉") ? kept.indexOf("🎉") === 6 : true).toBe(true); // kept whole, or not at all
+      expect(kept.join("")).not.toMatch(/[\uD800-\uDBFF]$/);
+    });
+    it("falls back to code points when Intl.Segmenter is missing", async () => {
+      vi.resetModules();
+      const seg = Intl.Segmenter;
+      // @ts-expect-error simulate an older engine
+      delete Intl.Segmenter;
+      try {
+        const mod = await import("../src/client/panel.js");
+        expect(mod.graphemes("a🎉b")).toEqual(["a", "🎉", "b"]);
+      } finally {
+        Intl.Segmenter = seg;
+      }
+    });
+  });
+
+  describe("rename fit observer ownership", () => {
+    const orig = (globalThis as any).ResizeObserver;
+    const live = new Set<unknown>();
+    const log: string[] = [];
+    class RO {
+      targets = new Set<Element>();
+      constructor(public cb: unknown) { live.add(this); }
+      observe(e: Element) { this.targets.add(e); log.push("observe"); }
+      unobserve(e: Element) { this.targets.delete(e); log.push("unobserve"); }
+      disconnect() { this.targets.clear(); live.delete(this); log.push("disconnect"); }
+    }
+    afterEach(() => { (globalThis as any).ResizeObserver = orig; live.clear(); log.length = 0; });
+    const renamed = (n: number) => Array.from({ length: n }, (_, i) => f(`p/n${i}.md`, `/s/n${i}/`, { title: `N${i}`, status: "renamed", previousUrl: `/old/n${i}/` }));
+    const mount = () => {
+      (globalThis as any).ResizeObserver = RO;
+      const panel = new Panel({ onChange() {} });
+      document.body.replaceChildren(panel.root);
+      return panel;
+    };
+    it("re-rendering the list unobserves the old rows: only current rows stay observed", () => {
+      const panel = mount();
+      panel.render(renamed(3));
+      expect(panel.fits.observed.size).toBe(3);
+      const first = [...panel.fits.observed];
+      panel.render(renamed(2));
+      expect(panel.fits.observed.size).toBe(2);
+      for (const t of first) expect(panel.root.contains(t)).toBe(false);
+      for (const t of panel.fits.observed) expect(panel.root.contains(t)).toBe(true);
+      expect(log.filter((x) => x === "unobserve").length).toBeGreaterThanOrEqual(3);
+      const ro = [...live][0] as RO;
+      expect([...ro.targets].every((t) => panel.root.contains(t))).toBe(true); // the observer itself holds only live rows
+    });
+    it("dispose() disconnects and nothing is observed afterwards", () => {
+      const panel = mount();
+      panel.render(renamed(2));
+      panel.dispose();
+      expect(log).toContain("disconnect");
+      expect(live.size).toBe(0);
+      expect(panel.fits.observed.size).toBe(0);
+      panel.render(renamed(2)); // a late render after teardown must not observe again
+      expect(live.size).toBe(0);
+    });
+    it("a navigation / re-mount cycle leaves no observed rows from the old panel", () => {
+      const a = mount();
+      a.render(renamed(3));
+      a.dispose();
+      const b = mount();
+      b.render(renamed(2));
+      expect(a.fits.observed.size).toBe(0);
+      expect(b.fits.observed.size).toBe(2);
+      expect(live.size).toBe(1); // only the new panel's observer is alive
     });
   });
   it("the filter matches title, route and path with every term", () => {
