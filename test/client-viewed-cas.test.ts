@@ -116,6 +116,29 @@ describe("one page", () => {
   });
 });
 
+describe("a conflict never confirms anything (regression)", () => {
+  it("the initial mark is delayed, another page writes 'unmarked', the user queues unmark then mark: the delayed mark conflicts and the final mark is NOT skipped silently; the page ends showing the server's state, with a visible conflict", async () => {
+    const unit = `f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`;
+    const epoch = (await srv.loadState()).viewedEpoch!;
+    const A = await page(srv);
+    const { release } = delayNext();
+    const first = A.store.set({ paths: [names[0]!], viewed: true }); // the initial mark: built on version 0 and delayed
+    await srv.post({ paths: [names[0]!], viewed: false, cas: { [unit]: { base: 0, epoch, id: "another-page" } } }); // another page writes "unmarked" (version 1)
+    const second = A.store.set({ paths: [names[0]!], viewed: false });
+    const third = A.store.set({ paths: [names[0]!], viewed: true });
+    release();
+    await Promise.all([first, second, third]);
+    expect(srv.viewedOnServer(0)).toBe(false); // the server stays unmarked
+    expect(A.conflicts.length).toBeGreaterThan(0); // and the user was told (the final mark was sent, on its pinned base, and refused)
+    expect(calls.filter((c) => c.cas?.[unit]?.base === 0).length).toBeGreaterThanOrEqual(2);
+    expect(queue()).toEqual({});
+    // reconciling (the drawer reloads /state on a conflict) brings the page to the server's value
+    Object.assign(A.state, await srv.loadState());
+    A.store.overlay(A.state);
+    expect(A.state.files[0]!.hunks[0]!.viewed).toBe(false);
+  });
+});
+
 describe("two pages (or a restored page) writing the same change", () => {
   it("the reviewer's scenario: a request delayed on the network arrives AFTER newer writes and changes nothing; the user is told", async () => {
     await srv.post({ paths: [names[0]!], viewed: true }); // the file is Viewed (version 1) when both pages load

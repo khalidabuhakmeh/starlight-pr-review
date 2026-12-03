@@ -324,6 +324,10 @@ export class Drawer {
     });
     this.submitBtn.addEventListener("click", () => this.submitDlg.open());
     this.viewed.onError = (m) => this.flash(m, "err");
+    this.viewed.onUnsure = () => {
+      this.flash("Could not confirm that a change was saved. Showing the current state.", "err");
+      void this.reloadState();
+    };
     this.viewed.onConflict = () => {
       this.flash("A change was not saved: it was changed elsewhere in the meantime. Showing the current state.", "err");
       void this.reloadState();
@@ -750,6 +754,7 @@ export class Drawer {
       const moved = this.noteHead(fresh);
       if (this.state) Object.assign(this.state, fresh);
       else this.state = fresh;
+      this.viewed.overlay(this.state); // what the user did and the server has not answered yet stays shown
       setContentPrefix(fresh.contentPrefix);
       this.drafts.replaceAll(fresh.drafts);
       if (moved) this.renderAll(); // new hunks: rebuild the panel (and its open diffs) from them
