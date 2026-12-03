@@ -34,9 +34,9 @@ interface Queued {
   epoch: number;
   id: string;
   /** The id of the request that was in flight for this unit when this intent was queued behind it (see ViewedCas.supersedes). */
-  supersedes?: string;
+  supersedes?: string[];
 }
-type Entry = { base: number; epoch: number; id: string; supersedes?: string };
+type Entry = { base: number; epoch: number; id: string; supersedes?: string[] };
 interface QueueGroup {
   binding: string | null;
   head: string;
@@ -70,7 +70,7 @@ export class ViewedStore {
 
   private seq = 0;
   /** Newest local intent per unit. */
-  private latest = new Map<Unit, { seq: number; viewed: boolean; id: string; base?: number; epoch?: number; supersedes?: string }>();
+  private latest = new Map<Unit, { seq: number; viewed: boolean; id: string; base?: number; epoch?: number; supersedes?: string[] }>();
   /**
    * The version (and epoch) each unit's intents are based on, PINNED when the user acts on a unit with nothing unconfirmed, i.e. the state they
    * saw, and afterwards moved only by a response that confirms THIS page's own write (the version right after it). A fresh /state, a conflict
@@ -78,7 +78,7 @@ export class ViewedStore {
    */
   private known = new Map<Unit, { v: number; epoch: number | undefined }>();
   /** The request in flight, per unit: which intent it carries and the version it was based on. Per unit there is never more than one. */
-  private inflight = new Map<Unit, { seq: number; base: number; id: string }>();
+  private inflight = new Map<Unit, { seq: number; base: number; id: string; supersedes?: string[] }>();
   /** Units whose newest intent must be sent even if it equals the value the server was last known to have (a replayed intent may be what cancels an earlier one still in flight). */
   private unsure = new Set<Unit>();
   /** Units whose newest intent the server has confirmed (they stay in `confirmed` while a newer intent of another unit is still pending). */
@@ -254,7 +254,7 @@ export class ViewedStore {
         const items: Record<string, Queued> = {};
         for (const [u, it] of Object.entries(g.items)) {
           if (/^[fp]:/.test(u) && typeof it?.v === "boolean" && Number.isSafeInteger(it.base) && it.base >= 0 && Number.isSafeInteger(it.epoch) && it.epoch >= 0 && typeof it.id === "string" && it.id.length >= 8) {
-            items[u] = { v: it.v, base: it.base, epoch: it.epoch, id: it.id, ...(typeof it.supersedes === "string" && it.supersedes.length >= 8 ? { supersedes: it.supersedes } : {}) };
+            items[u] = { v: it.v, base: it.base, epoch: it.epoch, id: it.id, ...(Array.isArray(it.supersedes) && it.supersedes.length && it.supersedes.length <= 8 && it.supersedes.every((x: unknown) => typeof x === "string" && x.length >= 8) ? { supersedes: it.supersedes } : {}) };
           }
         }
         groups.push({ binding: typeof g.binding === "string" ? g.binding : null, head: g.head, items });
@@ -296,7 +296,7 @@ export class ViewedStore {
       const f = this.inflight.get(u);
       if (f && f.seq !== l.seq) {
         base = f.base + 1; // the version after the request in flight applies...
-        supersedes = f.id; // ...and if it never does, the server cancels it and applies this on base - 1
+        supersedes = [f.id, ...(f.supersedes ?? [])].slice(0, 8); // ...and if it (or what it superseded) never does, the server cancels it and expects one version less for each
       }
     }
     return { base, epoch, id: l.id, ...(supersedes ? { supersedes } : {}) };
@@ -516,7 +516,11 @@ export class ViewedStore {
         s.viewedVersions = { ...(s.viewedVersions ?? {}), [u]: q.version };
         this.confirmed.set(u, viewed);
         if ((this.latest.get(u)?.seq ?? 0) === seqs.get(u)) this.acked.add(u);
-      } else if (q.state === "unapplied" && q.version === e.base) retry.push(u);
+      } else if (q.state === "unapplied" && (q.version === e.base || (e.supersedes && q.version < e.base && q.version >= e.base - e.supersedes.length))) {
+        // not applied, and the unit is exactly where the request expected it: for an intent that supersedes an earlier request, that is the
+        // version WITHOUT the earlier requests (the server decides exactly: it applies on base minus the number of them it has not applied, or answers a visible conflict)
+        retry.push(u);
+      }
       else lost.push(u);
     }
     let ok = true;
@@ -589,7 +593,7 @@ export class ViewedStore {
     this.requests++;
     const entries = new Map(units.map((u) => [u, override?.get(u) ?? this.entry(s, u)] as const));
     const body = this.build(s, units, viewed, false, override);
-    this.inflight = new Map(units.map((u) => [u, { seq: seqs.get(u) ?? 0, base: entries.get(u)?.base ?? 0, id: entries.get(u)?.id ?? "" }] as const));
+    this.inflight = new Map(units.map((u) => [u, { seq: seqs.get(u) ?? 0, base: entries.get(u)?.base ?? 0, id: entries.get(u)?.id ?? "", ...(entries.get(u)?.supersedes ? { supersedes: entries.get(u)!.supersedes } : {}) }] as const));
     try {
       let r;
       try {

@@ -345,7 +345,7 @@ describe("durable queue and server restarts", () => {
   });
   it("the reviewer's replay scenario: mark A in flight, unmark U queued behind it; U is replayed BEFORE A arrives: U applies, A then arrives and is cancelled; unmarked, no notice, nothing queued", async () => {
     const entry = await dyingPage(false);
-    expect(entry).toMatchObject({ v: false, base: 1, supersedes: expect.any(String) });
+    expect(entry).toMatchObject({ v: false, base: 1, supersedes: expect.any(Array) });
     const N = await page(srv); // the next page: the server has not seen A at all
     expect(N.state.files[0]!.hunks[0]!.viewed).toBe(false); // so the fresh state already shows U's value: it must be replayed anyway
     expect(await N.store.resume(N.state)).toBe(true);

@@ -333,11 +333,12 @@ export interface ViewedCas {
   epoch: number;
   id: string;
   /**
-   * The id of the request in flight for this unit when this intent was queued behind it. `base` is then the version expected AFTER that
-   * request applies. If the server never applied it, it is cancelled (a tombstone) and this intent applies on `base - 1`; if it did, normal
-   * compare-and-set on `base`. A cancelled id that arrives later writes nothing.
+   * The ids of the earlier requests for this unit that were still unanswered when this intent was queued behind them (the one in flight, and
+   * what that one itself superseded), newest first. `base` is the version expected AFTER all of them applied. Each listed id the server has
+   * NOT applied never will be: it is cancelled (a tombstone) and the expected version drops by one for each, so the write applies on
+   * `base - (number not applied)`. A cancelled id that arrives later writes nothing.
    */
-  supersedes?: string;
+  supersedes?: string[];
 }
 /** POST /viewed/status: did the server apply these intents (answers were lost)? */
 export interface ViewedStatusRequest {

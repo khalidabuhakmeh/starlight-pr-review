@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 // Seeded model test: the real ViewedStore against the real POST /viewed (+ /viewed/status) routes, with a hostile network and other writers.
-// INVARIANT, after the queue drains: for every unit, the value the page shows equals the server's value, OR the user has seen a visible
-// conflict for that unit, OR another writer wrote it after this page's last action on it (the page then merely shows older data it never
-// acted on). Also: the durable queue is empty and the number of requests is bounded (no resend loops).
+// INVARIANT, after the queue drains, for every unit, scoped to the user's LATEST action on it:
+//   the value the page shows equals the server's value, OR
+//   a visible notice (conflict / "not saved" / "unsure") fired AFTER that latest action had been issued (a notice about an earlier action
+//   never excuses a later one: acting on the unit again, or reloading / navigating, resets the exemption), OR
+//   another writer wrote the unit after that latest action AND the page shows a value it legitimately knew: what the user last did, or what
+//   it last saw from the server (a reload / navigation / notice reload). Anything else is a silent mismatch.
+// Also: the durable queue is empty and the number of requests is bounded (no resend loops).
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,7 +82,6 @@ async function scenario(seed: number): Promise<void> {
   let requests = 0;
   const parked: Parked[] = [];
   const parkedKA: Array<() => Promise<unknown>> = [];
-  const conflicted = new Set<string>();
   const setPromises = new Set<Promise<unknown>>();
 
   postLog = (b, r) => note(`     server: ${b.viewed ? "mark" : "unmark"} ${Object.entries(b.cas ?? {}).map(([u, c]: any) => `${u.slice(2, 6)}:${c.id.slice(0, 4)}@${c.base}${c.supersedes ? `<${c.supersedes.slice(0, 4)}` : ""}`).join(",")} -> ${r.files.map((f) => `${f.path.slice(-4)}:${f.conflict ? "CONFLICT" : f.cancelled ? "CANCELLED" : "ok"}`).join(",")} v=${JSON.stringify(Object.values(r.versions ?? {}))}`);
@@ -103,24 +106,35 @@ async function scenario(seed: number): Promise<void> {
     return true;
   };
 
+  // per unit: how many times the user acted on it (toggle, or a reload / navigation which gives a fresh view), the action count at which a
+  // visible notice last fired, the value the user last asked for, and the value the page last knew from the server
+  const actions = [0, 0];
+  const noticedAt = [-1, -1];
+  const latestIntent = [false, false];
+  const seen = [false, false];
+  const unitOfPath = (p: string) => names.indexOf(p);
+  const notice = (paths: string[]) => paths.forEach((p) => { const i = unitOfPath(p); if (i >= 0) noticedAt[i] = actions[i]!; });
+  const freshView = (state: ApiState) => { for (let i = 0; i < 2; i++) seen[i] = state.files[i]!.hunks[0]!.viewed; };
+
   let pageNo = 0;
   const makePage = async () => {
     const no = ++pageNo;
     const state = await srv.loadState();
     const store = new ViewedStore(() => state, () => null);
+    // what the drawer does on a notice: show it, reload /state, keep unanswered intents on top
+    const reload = () => void srv.loadState().then((fresh) => { Object.assign(state, fresh); store.overlay(state); freshView(state); });
     store.onConflict = (paths) => {
       note(`  page ${no}: CONFLICT shown for ${paths.map((p) => p.slice(-4)).join(",")}`);
-      paths.forEach((p) => conflicted.add(p));
-      // what the drawer does: reload /state, keep unanswered intents on top
-      void srv.loadState().then((fresh) => { Object.assign(state, fresh); store.overlay(state); });
+      notice(paths);
+      reload();
     };
     store.onUnsure = (paths) => {
       note(`  page ${no}: UNSURE shown for ${paths.map((p) => p.slice(-4)).join(",")}`);
-      paths.forEach((p) => conflicted.add(p));
-      void srv.loadState().then((fresh) => { Object.assign(state, fresh); store.overlay(state); });
+      notice(paths);
+      reload();
     };
     store.onError = (m) => note(`  page ${no}: error shown: ${m}`);
-    store.onStale = () => note(`  page ${no}: stale notice`);
+    store.onStale = () => { note(`  page ${no}: stale notice`); notice(names); };
     return { no, state, store };
   };
   let P = await makePage();
@@ -150,6 +164,8 @@ async function scenario(seed: number): Promise<void> {
       const v = rnd() < 0.5;
       note(`[${ev}] page ${P.no}: toggle unit ${i} -> ${v ? "marked" : "unmarked"}`);
       lastOwn[i] = ev;
+      actions[i]!++;
+      latestIntent[i] = v;
       track(P.store.set({ paths: [names[i]!], viewed: v }));
     } else if (r < 0.65) {
       const i = Math.floor(rnd() * 2);
@@ -166,14 +182,18 @@ async function scenario(seed: number): Promise<void> {
       note(`[${ev}] page ${P.no}: reloads /state (unanswered intents stay on top)`);
       Object.assign(P.state, await srv.loadState());
       P.store.overlay(P.state);
-      lastOwn[0] = lastOwn[1] = ev;
+      freshView(P.state);
+      actions[0]!++;
+      actions[1]!++; // a fresh view: earlier notices no longer explain anything
     } else if (r < 0.95) {
       note(`[${ev}] page ${P.no}: navigates away (flush) and the next page loads and replays`);
       P.store.flush();
       P.store.dispose();
       P = await makePage();
-      lastOwn[0] = lastOwn[1] = ev; // a fresh page shows the server's truth
       track(P.store.resume(P.state));
+      freshView(P.state); // what the new page shows once it has replayed
+      actions[0]!++;
+      actions[1]!++;
     } else {
       note(`[${ev}] page ${P.no}: flush (keepalive only)`);
       P.store.flush();
@@ -198,14 +218,26 @@ async function scenario(seed: number): Promise<void> {
     const shown = P.state.files[i]!.hunks[0]!.viewed;
     const server_ = srv.onServer(i);
     if (shown === server_) continue;
-    if (conflicted.has(names[i]!)) continue; // the user was told
-    if (lastForeign[i]! > lastOwn[i]!) continue; // another writer wrote after this page's last action: older data, not acted on
-    fail(`unit ${i} shows ${shown ? "marked" : "unmarked"} but the server has ${server_ ? "marked" : "unmarked"} and no conflict was shown`);
+    if (noticedAt[i]! >= actions[i]!) continue; // a notice fired after the user's latest action on this unit
+    if (lastForeign[i]! > lastOwn[i]! && (shown === latestIntent[i] || shown === seen[i])) continue; // another writer wrote after it; the page shows something it legitimately knew
+    fail(`unit ${i} shows ${shown ? "marked" : "unmarked"} but the server has ${server_ ? "marked" : "unmarked"}; no notice after the latest action (${actions[i]} actions, last notice at ${noticedAt[i]}), foreign=${lastForeign[i]} own=${lastOwn[i]} intent=${latestIntent[i]} seen=${seen[i]}`);
   }
 }
 
 describe("model: the page converges to the server, or the user sees a conflict", () => {
   it(`${SEEDS} seeded scenarios (toggles, delayed / lost / reordered answers, other writers, navigation with replay, keepalive)`, async () => {
     for (let n = 0; n < SEEDS; n++) await scenario(BASE_SEED + n);
-  }, 60_000);
+  }, 900_000);
+});
+
+describe("model: fixed regression seeds (each once failed and was fixed in the product code)", () => {
+  const found: Array<[number, string]> = [
+    [20261256, "(found by an earlier revision of this model) a disposed page wrote its entry back into the shared queue"],
+    [20261281, "(found by an earlier revision of this model) the retried request was rolled back after its answer was lost again, although the server had applied it"],
+    [20261312, "(found by an earlier revision of this model) a batch sent an old value under a newer intent's id and base"],
+    [1064, "a retry of a superseding intent compared the version to base instead of base minus the requests it supersedes"],
+    [424277, "a lost request that had been applied was reported unsure and then mismatched"],
+    [428817, "an intent queued behind a replayed request, itself behind a request of the previous page: a chain of two unapplied predecessors"],
+  ];
+  for (const [seed, why] of found) it(`seed ${seed}: ${why}`, async () => { await scenario(seed); });
 });

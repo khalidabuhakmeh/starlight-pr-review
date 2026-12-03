@@ -378,15 +378,15 @@ describe("resume: replay on the next page load", () => {
     void store.set({ fingerprints: [fp(0)], viewed: true });
     const inflightId = api.viewed.mock.calls[0]![0].cas[`f:${fp(0)}`].id;
     void store.set({ fingerprints: [fp(0)], viewed: false });
-    expect(queue()!.items[`f:${fp(0)}`]).toMatchObject({ v: false, base: 1, supersedes: inflightId });
+    expect(queue()!.items[`f:${fp(0)}`]).toMatchObject({ v: false, base: 1, supersedes: [inflightId] });
     store.flush();
-    expect(sent()[0]!.cas[`f:${fp(0)}`]).toMatchObject({ base: 1, supersedes: inflightId });
+    expect(sent()[0]!.cas[`f:${fp(0)}`]).toMatchObject({ base: 1, supersedes: [inflightId] });
     // the next page replays it with the same supersedes
     api.viewed.mockReset();
     api.viewed.mockImplementation(async () => ({ files: [], progress: { viewed: 0, total: 4 } }));
     const n = setup();
     await n.store.resume(n.s);
-    expect(api.viewed.mock.calls[0]![0].cas[`f:${fp(0)}`]).toMatchObject({ base: 1, supersedes: inflightId });
+    expect(api.viewed.mock.calls[0]![0].cas[`f:${fp(0)}`]).toMatchObject({ base: 1, supersedes: [inflightId] });
   });
 });
 

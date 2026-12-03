@@ -302,8 +302,8 @@ describe("POST /viewed compare-and-set (versions, no client clock)", () => {
     expect((await bad({ [u]: good })).status).toBe(200);
   });
   /** An entry that supersedes `sup` (queued behind it), based on the version expected after `sup` applies. */
-  const sendSup = (t: T, i: number, viewed: boolean, base: number, epoch: number, id: string, sup: string) =>
-    t.post({ paths: [names[i]!], viewed, cas: { [unit(t, i)]: { base, epoch, id, supersedes: sup } } });
+  const sendSup = (t: T, i: number, viewed: boolean, base: number, epoch: number, id: string, sup: string | string[]) =>
+    t.post({ paths: [names[i]!], viewed, cas: { [unit(t, i)]: { base, epoch, id, supersedes: Array.isArray(sup) ? sup : [sup] } } });
 
   it("supersedes, the superseded request NOT applied: the newer intent applies on base - 1, cancels it, and when it arrives later it writes nothing", async () => {
     const t = build();
@@ -358,17 +358,38 @@ describe("POST /viewed compare-and-set (versions, no client clock)", () => {
     expect(await state(id("lost", 4))).toMatchObject({ state: "cancelled" }); // the last 16 tombstones are 4..19
     expect((await state(id("lost", 3))).state).toBe("unapplied"); // 3 aged out
   });
-  it("validates supersedes: an id other than its own, nothing else in the entry, and only inside cas", async () => {
+  it("validates supersedes: 1 to 8 distinct ids, none the entry's own, and nothing else in the entry", async () => {
     const t = build();
     await t.client.loadPullRequest();
     const e = await epochOf(t);
     const u = unit(t, 0);
-    const good = { base: 1, epoch: e, id: "intent-0001", supersedes: "intent-0000" };
+    const good = { base: 1, epoch: e, id: "intent-0001", supersedes: ["intent-0000"] };
     const bad = (c: unknown) => t.post({ paths: [names[0]!], viewed: true, cas: { [u]: c } });
-    for (const c of [{ ...good, supersedes: "short" }, { ...good, supersedes: 12345678 }, { ...good, supersedes: "has space!!" }, { ...good, supersedes: good.id }, { ...good, extra: 1 }, { ...good, supersedes: null }]) {
-      expect((await bad(c)).status, JSON.stringify(c)).toBe(422);
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => `earlier-${String(i).padStart(3, "0")}`);
+    for (const c of [{ ...good, supersedes: "intent-0000" }, { ...good, supersedes: [] }, { ...good, supersedes: ["short"] }, { ...good, supersedes: [12345678] }, { ...good, supersedes: ["has space!!"] }, { ...good, supersedes: [good.id] }, { ...good, supersedes: ["intent-0000", "intent-0000"] }, { ...good, supersedes: ids(9) }, { ...good, extra: 1 }, { ...good, supersedes: null }]) {
+      expect((await bad(c)).status, JSON.stringify(c).slice(0, 80)).toBe(422);
     }
     expect((await bad(good)).status).toBe(200);
+    expect((await bad({ ...good, id: "intent-0002", base: 9, supersedes: ids(8) })).status).toBe(200); // 8 is the limit (accepted as input; here it is a conflict answer, still 200)
+  });
+  it("a chain: an intent that supersedes TWO earlier unapplied requests applies on base - 2 and cancels both; one applied, one not: base - 1", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    // X1 (base 0) and X2 (base 1, superseding X1) never arrive; U (base 2) was queued behind X2 and lists both
+    const u = await sendSup(t, 0, false, 2, e, "unmark-0001", ["chain-x2-01", "chain-x1-01"]);
+    expect(file(u).conflict).toBeUndefined();
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 1 }); // 0 -> 1: one write, both predecessors cancelled
+    expect(file(await send(t, 0, true, 0, e, "chain-x1-01")).cancelled).toBe(true);
+    expect(file(await sendSup(t, 0, true, 1, e, "chain-x2-01", ["chain-x1-01"])).cancelled).toBe(true);
+    // X1 applied (version 1), X2 not: U2 (base 3, lists X2 and X1) expects 3 - 1 = 2... here the version is 1 after X1 so it conflicts; with the right base it applies
+    const t2 = build();
+    await t2.client.loadPullRequest();
+    const e2 = await epochOf(t2);
+    await send(t2, 0, true, 0, e2, "chain-x1-02"); // X1 applied: version 1
+    expect(file(await sendSup(t2, 0, false, 3, e2, "unmark-0002", ["chain-x2-02", "chain-x1-02"])).conflict).toBe(true); // expects 3 - 1 = 2, has 1
+    expect(file(await sendSup(t2, 0, false, 2, e2, "unmark-0003", ["chain-x2-02", "chain-x1-02"])).conflict).toBeUndefined(); // expects 2 - 1 = 1: applies
+    expect(await versionsOf(t2)).toEqual({ [unit(t2, 0)]: 2 });
   });
   it("POST /viewed/status validates its input and answers for the current epoch", async () => {
     const t = build();

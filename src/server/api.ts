@@ -1189,7 +1189,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       const hs = (d.index.get(p)?.hunks ?? []).map((h) => `f:${h.fingerprint!}`);
       return hs.length ? hs : [`p:${p}`];
     };
-    let cas: Map<string, { base: number; epoch: number; id: string; supersedes?: string }> | null = null;
+    let cas: Map<string, { base: number; epoch: number; id: string; supersedes?: string[] }> | null = null;
     if (b.cas !== undefined) {
       const o = b.cas as unknown;
       if (!o || typeof o !== "object" || Array.isArray(o)) throw new HttpError(422, "cas must be an object");
@@ -1201,7 +1201,12 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         const int = (x: unknown, lo: number) => typeof x === "number" && Number.isSafeInteger(x) && x >= lo && x <= 2 ** 31;
         const idOk = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(x);
         if (!v || typeof v !== "object" || !int(v.base, 0) || !int(v.epoch, 1) || !idOk(v.id)) throw new HttpError(422, "cas entries must be { base, epoch, id }");
-        if (v.supersedes !== undefined && (!idOk(v.supersedes) || v.supersedes === v.id)) throw new HttpError(422, "cas supersedes must be an id other than the entry's own");
+        if (v.supersedes !== undefined) {
+          const sup = v.supersedes as unknown;
+          if (!Array.isArray(sup) || sup.length < 1 || sup.length > 8 || !sup.every(idOk) || new Set(sup).size !== sup.length || sup.includes(v.id)) {
+            throw new HttpError(422, "cas supersedes must be 1 to 8 distinct ids other than the entry's own");
+          }
+        }
         if (Object.keys(v).some((x) => !["base", "epoch", "id", "supersedes"].includes(x))) throw new HttpError(422, "cas entries must be { base, epoch, id, supersedes? }");
         cas.set(k, { base: v.base, epoch: v.epoch, id: v.id, ...(v.supersedes !== undefined ? { supersedes: v.supersedes } : {}) });
       }
@@ -1242,16 +1247,11 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         if (cs.tomb.get(unit)?.includes(c.id)) return cancelled.add(path), badUnits.add(unit), "cancelled"; // superseded before it ever arrived: writes nothing
         const was = cs.applied.get(unit)?.find((x) => x.id === c.id);
         if (was) return dupAt.set(unit, was.at), "dup";
-        let need = c.base;
-        let tomb: string | undefined;
-        if (c.supersedes && !cs.applied.get(unit)?.some((x) => x.id === c.supersedes)) {
-          // The intent this one was queued behind has NOT been applied (it is lost, or still on its way): it never will be. Expect the
-          // version without it, and cancel it together with this write.
-          need = c.base - 1;
-          tomb = c.supersedes;
-        }
-        if ((cs.ver.get(unit) ?? 0) !== need) return conflicts.add(path), badUnits.add(unit), "conflict";
-        if (tomb !== undefined && !cs.tomb.get(unit)?.includes(tomb)) tombstones.push([unit, tomb]);
+        // Every listed earlier request this server has NOT applied (lost, or still on its way) never will be: expect the version without each of
+        // them, and cancel them together with this write.
+        const unapplied = (c.supersedes ?? []).filter((x) => !cs.applied.get(unit)?.some((a) => a.id === x));
+        if ((cs.ver.get(unit) ?? 0) !== c.base - unapplied.length) return conflicts.add(path), badUnits.add(unit), "conflict";
+        for (const x of unapplied) if (!cs.tomb.get(unit)?.includes(x)) tombstones.push([unit, x]);
         return "apply";
       };
       const applyFps: string[] = [];
