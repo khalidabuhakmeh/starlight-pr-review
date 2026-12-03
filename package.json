@@ -1,6 +1,6 @@
 {
   "name": "starlight-pr-review",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Review documentation pull requests on the rendered Starlight site, in dev, and sync comments and suggestions into your own GitHub pending review.",
   "keywords": [
     "withastro",
