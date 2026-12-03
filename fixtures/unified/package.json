@@ -1,0 +1,19 @@
+{
+  "name": "starlight-pr-review-fixture-unified",
+  "private": true,
+  "type": "module",
+  "version": "0.0.1",
+  "description": "End-to-end fixture: the example site's content rendered with markdown.processor: unified(). Content is synced from examples/starlight by scripts/sync-unified-fixture.mjs.",
+  "scripts": {
+    "dev": "node ../../scripts/sync-unified-fixture.mjs && astro dev",
+    "build": "node ../../scripts/sync-unified-fixture.mjs && astro build"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.2",
+    "astro": "^7.4.14",
+    "sharp": "^0.35.3"
+  },
+  "devDependencies": {
+    "@astrojs/markdown-remark": "7.3.10"
+  }
+}

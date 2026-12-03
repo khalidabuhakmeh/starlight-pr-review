@@ -52,7 +52,8 @@
     "node": ">=22"
   },
   "workspaces": [
-    "examples/*"
+    "examples/*",
+    "fixtures/*"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node scripts/copy-shared.mjs",
@@ -65,6 +66,7 @@
     "test:layout": "node scripts/layout-equivalence.mjs",
     "test:vt": "node scripts/vt-scroll.mjs",
     "test:composer-layout": "node scripts/composer-layout.mjs",
+    "test:unified": "node scripts/smoke-dev.mjs --site fixtures/unified && node scripts/parity-unified.mjs",
     "test:pack": "node scripts/pack-smoke.mjs"
   },
   "dependencies": {

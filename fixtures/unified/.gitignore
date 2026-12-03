@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+astro.smoke.config.mjs
+# Synced from examples/starlight by scripts/sync-unified-fixture.mjs
+src/
+public/

@@ -1,5 +1,5 @@
 /** Keyboard shortcuts (pulled forward from D8). Pure decision function + a document listener. */
-export type Shortcut = "next" | "prev" | "toggle" | "file" | "help" | "comment" | "diff";
+export type Shortcut = "next" | "prev" | "toggle" | "file" | "help" | "comment" | "diff" | "highlight";
 
 const EDITABLE = /^(INPUT|TEXTAREA|SELECT)$/;
 
@@ -35,6 +35,8 @@ export function shortcutFor(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey"
       return e.shiftKey ? null : "comment";
     case "d":
       return e.shiftKey ? null : "diff";
+    case "h":
+      return e.shiftKey ? null : "highlight"; // Cmd/Ctrl/Alt+h are returned null above: they stay with the OS and the browser
     case "V":
       return "file";
     case "?":
