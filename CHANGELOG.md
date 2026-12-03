@@ -20,7 +20,6 @@ All notable changes to this project are documented here, in the
 
 ### Changed
 
-- Marking files viewed is faster: a burst of toggles is sent to GitHub as one batched request (10 files take about 1.4 s instead of 4.2 s). Toggles that haven't been sent yet when you leave the page are kept and sent from the next page. The server applies them in order, so a late request can't undo a newer one. Writes stay safe: the PR head is checked again before every batch chunk, and any GitHub error fails the whole chunk.
 - On short viewports (700px tall or less), the drawer header is denser, so the file list starts higher. Progress is shown once.
 - Long renames show `old → new` on their own line, with a middle ellipsis that keeps both file names readable.
 - Dock no longer depends on Starlight's header markup. It adjusts only real site headers (`header`, `nav` or `role="banner"`) and checks again after each navigation. Announcement and cookie bars are left alone.
