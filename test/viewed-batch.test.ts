@@ -231,7 +231,8 @@ describe("POST /viewed compare-and-set (versions, no client clock)", () => {
     expect(file(late)).toMatchObject({ viewed: false, conflict: true }); // not applied, and the page is told
     expect(t.gh.mutations()).toHaveLength(0);
     expect(t.deps.store.read().viewedChanges).toEqual({});
-    expect((late.body as ViewedResponse).versions).toEqual({ [unit(t, 0)]: 1 }); // the current version comes back
+    expect((late.body as ViewedResponse).versions).toEqual({}); // a conflicting unit gets no version: a page can never take a base from it
+    expect(await versionsOf(t)).toEqual({ [unit(t, 0)]: 1 });
   });
   it("mark (v0->1) then a delayed ORIGINAL mark again is a replay by id, not a conflict; then an unmark based on v1 applies; the same replay later is still harmless", async () => {
     const t = build();
@@ -259,6 +260,19 @@ describe("POST /viewed compare-and-set (versions, no client clock)", () => {
     const r = await send(t, 0, true, 0, e + 1, "intent-0001");
     expect(file(r)).toMatchObject({ viewed: false, conflict: true });
     expect(t.deps.store.read().viewedChanges).toEqual({});
+  });
+  it("a replayed id reports the version it applied AT, not the current one; /viewed/status gives both", async () => {
+    const t = build();
+    await t.client.loadPullRequest();
+    const e = await epochOf(t);
+    await send(t, 0, true, 0, e, "intent-aaaa"); // applied at version 1
+    await send(t, 0, false, 1, e, "intent-bbbb"); // someone else: version 2
+    const replay = await send(t, 0, true, 0, e, "intent-aaaa"); // the first request again
+    expect(file(replay).conflict).toBeUndefined();
+    expect((replay.body as ViewedResponse).versions).toEqual({ [unit(t, 0)]: 1 }); // where it applied, not 2
+    const st = await t.fake.call("POST /viewed/status", { queries: [{ unit: unit(t, 0), id: "intent-aaaa" }] });
+    expect((st.body as any).units[unit(t, 0)]).toEqual({ state: "applied", version: 2, appliedAt: 1 });
+    expect((await t.fake.call("POST /viewed/status", { queries: [{ unit: unit(t, 0), id: "intent-bbbb" }] }).then((r) => r.body as any)).units[unit(t, 0)]).toEqual({ state: "applied", version: 2, appliedAt: 2 });
   });
   it("units are independent: a conflict on one change does not block another in the same request", async () => {
     const t = build();
@@ -337,7 +351,7 @@ describe("POST /viewed compare-and-set (versions, no client clock)", () => {
     for (let i = 0; i < 20; i++) expect(file(await sendSup(t, 0, i % 2 === 0, i + 1, e, id("apply", i), id("lost", i))).conflict).toBeUndefined();
     const q = (ids: string[]) => t.fake.call("POST /viewed/status", { queries: ids.map((x) => ({ unit: unit(t, 0), id: x })).slice(0, 1) });
     const state = async (x: string) => ((await q([x])).body as any).units[unit(t, 0)];
-    expect(await state(id("apply", 19))).toEqual({ state: "applied", version: 20 });
+    expect(await state(id("apply", 19))).toEqual({ state: "applied", version: 20, appliedAt: 20 });
     expect(await state(id("apply", 12))).toMatchObject({ state: "applied" }); // the last 8 applied ids are 12..19
     expect((await state(id("apply", 11))).state).toBe("unapplied"); // ...so 11 is out of the window
     expect(await state(id("lost", 19))).toMatchObject({ state: "cancelled" });

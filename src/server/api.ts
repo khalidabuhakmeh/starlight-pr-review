@@ -243,7 +243,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
   };
   let submitting = false;
   /** Viewed versions per unit, per review: optimistic concurrency for POST /viewed (see ViewedRequest.cas). */
-  const casStates = new WeakMap<object, { epoch: number; ver: Map<string, number>; applied: Map<string, string[]>; tomb: Map<string, string[]> }>();
+  const casStates = new WeakMap<object, { epoch: number; ver: Map<string, number>; applied: Map<string, Array<{ id: string; at: number }>>; tomb: Map<string, string[]> }>();
   /** Per review (deps instance): a random epoch (a new server or a re-detected review gets a new one) and the version of every Viewed unit. */
   const casOf = (d: object) => {
     let c = casStates.get(d);
@@ -1231,23 +1231,26 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       // clock is involved, so delayed or reordered requests can never win over a newer write.
       const cs = casOf(d);
       const conflicts = new Set<string>();
+      const dupAt = new Map<string, number>(); // replayed ids: the version each was applied at
+      const badUnits = new Set<string>(); // conflicting or cancelled units: no version is handed out for them
       const cancelled = new Set<string>(); // paths with an entry whose id was cancelled by a newer intent (it never applied and never will)
       const tombstones: Array<[string, string]> = []; // [unit, id]: recorded together with the write that cancels it
       const verdict = (unit: string, path: string): "apply" | "dup" | "conflict" | "cancelled" => {
         if (!cas) return "apply";
         const c = cas.get(unit)!;
-        if (c.epoch !== cs.epoch) return conflicts.add(path), "conflict";
-        if (cs.tomb.get(unit)?.includes(c.id)) return cancelled.add(path), "cancelled"; // superseded before it ever arrived: writes nothing
-        if (cs.applied.get(unit)?.includes(c.id)) return "dup";
+        if (c.epoch !== cs.epoch) return conflicts.add(path), badUnits.add(unit), "conflict";
+        if (cs.tomb.get(unit)?.includes(c.id)) return cancelled.add(path), badUnits.add(unit), "cancelled"; // superseded before it ever arrived: writes nothing
+        const was = cs.applied.get(unit)?.find((x) => x.id === c.id);
+        if (was) return dupAt.set(unit, was.at), "dup";
         let need = c.base;
         let tomb: string | undefined;
-        if (c.supersedes && !cs.applied.get(unit)?.includes(c.supersedes)) {
+        if (c.supersedes && !cs.applied.get(unit)?.some((x) => x.id === c.supersedes)) {
           // The intent this one was queued behind has NOT been applied (it is lost, or still on its way): it never will be. Expect the
           // version without it, and cancel it together with this write.
           need = c.base - 1;
           tomb = c.supersedes;
         }
-        if ((cs.ver.get(unit) ?? 0) !== need) return conflicts.add(path), "conflict";
+        if ((cs.ver.get(unit) ?? 0) !== need) return conflicts.add(path), badUnits.add(unit), "conflict";
         if (tomb !== undefined && !cs.tomb.get(unit)?.includes(tomb)) tombstones.push([unit, tomb]);
         return "apply";
       };
@@ -1312,8 +1315,9 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       });
 
       for (const unit of record) {
-        cs.ver.set(unit, (cs.ver.get(unit) ?? 0) + 1);
-        if (cas) cs.applied.set(unit, [...(cs.applied.get(unit) ?? []), cas.get(unit)!.id].slice(-8));
+        const after = (cs.ver.get(unit) ?? 0) + 1;
+        cs.ver.set(unit, after);
+        if (cas) cs.applied.set(unit, [...(cs.applied.get(unit) ?? []), { id: cas.get(unit)!.id, at: after }].slice(-8)); // remember the version it applied AT
       }
       // tombstones only for writes that really happened (a conflicting request cancels nothing); bounded
       for (const [unit, id] of tombstones) {
@@ -1357,7 +1361,10 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       const all = d.files.map((f) => fileModel(d, st, f, local));
       const touched = new Set([...fps.map((x) => `f:${x}`), ...paths.flatMap(unitsOfPath)]);
       const versions: Record<string, number> = {};
-      for (const u of touched) versions[u] = cs.ver.get(u) ?? 0;
+      // A version is handed out only where it is THIS request's own outcome: the version right after its write, or, for a replay, the version
+      // that id applied at (never the current one: a newer version means someone else wrote since). Conflicting and cancelled units get none,
+      // so the page can never take a base from a response that does not confirm its own write.
+      for (const u of touched) if (!badUnits.has(u)) versions[u] = dupAt.get(u) ?? cs.ver.get(u) ?? 0;
       const resp: ViewedResponse = { files: results, progress: progressOf(all), epoch: cs.epoch, versions, ...(d.dryRun ? { dryRun: true } : {}) };
       return { body: resp };
     });
@@ -1391,8 +1398,9 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       const units: ViewedStatusResponse["units"] = {};
       for (const q of b.queries!) {
         units[q.unit] = {
-          state: cs.tomb.get(q.unit)?.includes(q.id) ? "cancelled" : cs.applied.get(q.unit)?.includes(q.id) ? "applied" : "unapplied",
+          state: cs.tomb.get(q.unit)?.includes(q.id) ? "cancelled" : cs.applied.get(q.unit)?.some((x) => x.id === q.id) ? "applied" : "unapplied",
           version: cs.ver.get(q.unit) ?? 0,
+          ...(cs.applied.get(q.unit)?.find((x) => x.id === q.id) ? { appliedAt: cs.applied.get(q.unit)!.find((x) => x.id === q.id)!.at } : {}),
         };
       }
       return { body: { epoch: cs.epoch, units } satisfies ViewedStatusResponse };

@@ -142,7 +142,8 @@ describe("two pages (or a restored page) writing the same change", () => {
     await A.store.set({ paths: [names[0]!], viewed: true });
     expect(await B.store.set({ paths: [names[0]!], viewed: true })).toBe(false); // B still based on version 0
     expect(B.conflicts).toEqual([[names[0]]]);
-    // the response carried the current version, so B's NEXT intent is based on it
+    // the page reconciles from /state (the drawer does this on a conflict): the user now sees version 1, so their NEXT action is based on it
+    Object.assign(B.state, await srv.loadState());
     expect(await B.store.set({ paths: [names[0]!], viewed: false })).toBe(true);
     expect(srv.viewedOnServer(0)).toBe(false);
     expect(B.conflicts).toHaveLength(1);
@@ -225,6 +226,55 @@ describe("a request whose answer is lost: the server is asked by intent id, neve
     expect(await p.store.set({ paths: [names[0]!], viewed: true })).toBe(false);
     expect(p.conflicts).toEqual([[names[0]]]);
     expect(calls).toHaveLength(0);
+    expect(queue()).toEqual({});
+  });
+  it("the reviewers' sequence: A applies at v1 and its answer is lost, B writes v2, A's status says applied at v1 while the current version is 2: the queued unmark is a visible conflict, B's write stands, nothing is resent, the queue is empty", async () => {
+    const unit = `f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`;
+    const epoch = (await srv.loadState()).viewedEpoch!;
+    const A = await page(srv);
+    const inner = holder.call!;
+    const sentCalls: any[] = [];
+    let first = true;
+    holder.call = async (b) => {
+      sentCalls.push(b);
+      if (first) {
+        first = false;
+        await inner(b); // A's mark applies at version 1...
+        await srv.post({ paths: [names[0]!], viewed: true, cas: { [unit]: { base: 1, epoch, id: "page-b-write" } } }); // ...B writes version 2 (a mark)...
+        throw { status: 0, error: "network" }; // ...and A's answer is lost
+      }
+      return inner(b);
+    };
+    const firstSet = A.store.set({ paths: [names[0]!], viewed: true });
+    const second = A.store.set({ paths: [names[0]!], viewed: false }); // the user's newest action, queued behind it
+    await Promise.all([firstSet, second]);
+    expect(((await srv.loadState()) as any).viewedVersions[unit]).toBe(2);
+    expect(A.conflicts.length).toBeGreaterThan(0); // visible
+    expect(srv.viewedOnServer(0)).toBe(true); // B's write stands: the unmark did NOT overwrite it
+    expect(sentCalls.map((c) => [c.viewed, c.cas[unit].base])).toEqual([[true, 0], [false, 0]]); // A's mark, then the unmark on its pinned (stale) base: refused. Nothing was resent.
+    expect(queue()).toEqual({});
+  });
+  it("applied at v1 and the current version is still v1: the queued intent continues, no conflict", async () => {
+    loseFirst(true);
+    const p = await page(srv);
+    const first = p.store.set({ paths: [names[0]!], viewed: true });
+    const second = p.store.set({ paths: [names[0]!], viewed: false });
+    await Promise.all([first, second]);
+    expect(p.conflicts).toEqual([]);
+    expect(srv.viewedOnServer(0)).toBe(false);
+    expect(((await srv.loadState()) as any).viewedVersions[`f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`]).toBe(2);
+  });
+  it("a conflict answer gives no base: a newer intent queued behind a conflicting one conflicts too (never rebased onto the foreign write)", async () => {
+    const A = await page(srv);
+    const B = await page(srv);
+    await A.store.set({ paths: [names[0]!], viewed: true }); // v1
+    const release = (() => { let r!: () => void; const gate = new Promise<void>((x) => (r = x)); const inner = holder.call!; let first = true; holder.call = async (b) => { if (first) { first = false; await gate; } return inner(b); }; return r; })();
+    const b1 = B.store.set({ paths: [names[0]!], viewed: false }); // based on v0: will conflict; held on the network
+    const b2 = B.store.set({ paths: [names[0]!], viewed: true }); // the user's newer action behind it
+    release();
+    await Promise.all([b1, b2]);
+    expect(B.conflicts.length).toBeGreaterThan(0);
+    expect(((await srv.loadState()) as any).viewedVersions[`f:${srv.deps.index.get(names[0]!).hunks[0].fingerprint}`]).toBe(1); // A's v1 is untouched
     expect(queue()).toEqual({});
   });
   it("another epoch (a restarted server) is a visible conflict, never a resend", async () => {

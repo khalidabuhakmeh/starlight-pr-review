@@ -69,6 +69,12 @@ export class ViewedStore {
   private seq = 0;
   /** Newest local intent per unit. */
   private latest = new Map<Unit, { seq: number; viewed: boolean; id: string; base?: number; epoch?: number; supersedes?: string }>();
+  /**
+   * The version (and epoch) each unit's intents are based on, PINNED when the user acts on a unit with nothing unconfirmed, i.e. the state they
+   * saw, and afterwards moved only by a response that confirms THIS page's own write (the version right after it). A fresh /state, a conflict
+   * answer or any newer version never changes it, so a queued intent can never be rebased onto someone else's write: it conflicts visibly.
+   */
+  private known = new Map<Unit, { v: number; epoch: number | undefined }>();
   /** The request in flight, per unit: which intent it carries and the version it was based on. Per unit there is never more than one. */
   private inflight = new Map<Unit, { seq: number; base: number; id: string }>();
   /** Units whose newest intent must be sent even if it equals the value the server was last known to have (a replayed intent may be what cancels an earlier one still in flight). */
@@ -269,7 +275,7 @@ export class ViewedStore {
     return [...this.confirmed.keys()].filter((u) => !this.acked.has(u) && this.latest.has(u));
   }
   private ver(s: ApiState, u: Unit): number {
-    return s.viewedVersions?.[u] ?? 0;
+    return this.known.get(u)?.v ?? s.viewedVersions?.[u] ?? 0;
   }
   /**
    * The compare-and-set data of a unit's newest intent. `base` is the version the server must have when it applies it: the one this page
@@ -280,7 +286,7 @@ export class ViewedStore {
   private entry(s: ApiState, u: Unit, predicted = false): Entry | null {
     const l = this.latest.get(u);
     if (!l) return null;
-    const epoch = l.epoch ?? s.viewedEpoch;
+    const epoch = l.epoch ?? this.known.get(u)?.epoch ?? s.viewedEpoch;
     if (epoch === undefined) return null;
     let base = l.base ?? this.ver(s, u);
     let supersedes = l.supersedes;
@@ -384,6 +390,7 @@ export class ViewedStore {
     const id = newId();
     this.myIds.add(id);
     for (const u of known) {
+      if (!this.confirmed.has(u) || !this.known.has(u)) this.known.set(u, { v: s.viewedVersions?.[u] ?? 0, epoch: s.viewedEpoch }); // what the user sees now
       if (!this.confirmed.has(u)) this.confirmed.set(u, this.value(s, u)!);
       this.setLocal(s, u, req.viewed);
       this.latest.set(u, { seq, viewed: req.viewed, id });
@@ -485,7 +492,9 @@ export class ViewedStore {
       const q = st.units[u];
       const e = entries.get(u)!;
       if (!q || st.epoch !== e.epoch) lost.push(u);
-      else if (q.state === "applied") {
+      else if (q.state === "applied" && (q.appliedAt ?? q.version) === q.version) {
+        // our write, and nothing was written after it: continue from the version right after it
+        this.known.set(u, { v: q.version, epoch: st.epoch });
         s.viewedVersions = { ...(s.viewedVersions ?? {}), [u]: q.version };
         this.confirmed.set(u, viewed);
         if ((this.latest.get(u)?.seq ?? 0) === seqs.get(u)) this.acked.add(u);
@@ -556,8 +565,13 @@ export class ViewedStore {
       }
       if (this.disposed) return true;
       // the server's epoch and the current version of every unit it touched (the conflicting ones too): the base of the next intents
-      if (r.epoch !== undefined) s.viewedEpoch = r.epoch;
-      if (r.versions) s.viewedVersions = { ...(s.viewedVersions ?? {}), ...r.versions };
+      // The versions in a response are the outcome of THIS request's own writes (right after the write, or what a replayed id applied at);
+      // conflicting and cancelled units get none. Only those move the pinned base: nothing newer is ever adopted.
+      if (r.versions) {
+        for (const [u, v] of Object.entries(r.versions)) this.known.set(u, { v, epoch: r.epoch ?? this.known.get(u)?.epoch });
+        s.viewedVersions = { ...(s.viewedVersions ?? {}), ...r.versions };
+        if (r.epoch !== undefined) s.viewedEpoch = r.epoch;
+      }
       // A conflict is NOT a confirmation: the server did not apply the intent because the change had been written since the version it was
       // based on. A unit with no newer local intent is dropped from the queue (never re-sent) and the page shows the server's real state.
       const conflictPaths = new Set(r.files.filter((f) => f.conflict || f.cancelled).map((f) => f.path));

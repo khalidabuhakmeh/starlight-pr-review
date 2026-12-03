@@ -345,7 +345,8 @@ export interface ViewedStatusRequest {
 }
 export interface ViewedStatusResponse {
   epoch: number;
-  units: Record<string, { state: "applied" | "cancelled" | "unapplied"; version: number }>;
+  /** `version` is the unit's CURRENT version; `appliedAt` (applied ids only) the version right after that intent applied. They differ when another write came in between. */
+  units: Record<string, { state: "applied" | "cancelled" | "unapplied"; version: number; appliedAt?: number }>;
 }
 export interface ViewedRequest {
   fingerprints?: string[];
@@ -373,7 +374,7 @@ export interface ViewedFileResult {
 export interface ViewedResponse {
   files: ViewedFileResult[];
   progress: ViewedProgress;
-  /** The server epoch and the current version of every unit this request touched (also the conflicting ones). */
+  /** The server epoch and, for every unit this request applied (or replayed), the version right after that write. Conflicting and cancelled units get none. */
   epoch?: number;
   versions?: Record<string, number>;
   dryRun?: boolean;
