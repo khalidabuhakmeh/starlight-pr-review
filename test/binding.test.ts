@@ -12,6 +12,9 @@ import { HunkIndex } from "../src/server/pr/hunks.js";
 import { StateStore } from "../src/server/state.js";
 import { PrNotFoundError } from "../src/shared/pr-detect.mjs";
 
+// /redetect reads the checkout (git, real I/O) BEFORE it takes the write mutex. Real timing there decided whether a test write queued before or
+// after the switch, so the read is replaced by an immediate answer: everything on the path to the mutex is then microtasks only.
+vi.mock("../src/server/pr/detect.js", async (orig) => ({ ...(await orig<typeof import("../src/server/pr/detect.js")>()), readCheckout: async () => ({ branch: "b", sha: "s" }) }));
 const HEAD = "a".repeat(40);
 const P = "src/content/docs/";
 const files = [
@@ -66,7 +69,26 @@ const setup = (loads: Array<ApiDeps | Error>, extra: Record<string, unknown> = {
   registerApi(f as any, { root: realpathSync(mkdtempSync(join(tmpdir(), "prr-bind-"))), contentPrefix: P, loadDeps, ...extra });
   return { f, loadDeps };
 };
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Barrier, not a delay: a macrotask only starts after every microtask has run, and a request up to its first wait on the mutex (binding check,
+ * validation, queueing) is microtasks only. So after `drained()` each request sent so far is parked on the mutex, however slow the machine is.
+ */
+const drained = async () => {
+  for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+};
+/** A drift.check replacement that signals when the request holding the mutex has reached it, then blocks until released. */
+const gatedCheck = (prHead: string | null) => {
+  let release!: () => void;
+  let reached!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const atGate = new Promise<void>((r) => (reached = r));
+  const fn = vi.fn(async () => {
+    reached();
+    await gate;
+    return { ok: true, localHead: HEAD, prHead: prHead ?? HEAD, checkedAt: null };
+  });
+  return { fn, release, atGate };
+};
 
 describe("page binding", () => {
   it("GET /state hands out the binding; an unbound first load is allowed", async () => {
@@ -128,21 +150,16 @@ describe("queued write vs /redetect (re-validated inside the mutex)", () => {
     const { f } = setup([a.d, b.d]);
     await f.call("GET /state");
     // A holds the mutex (it blocks in its head check)
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const orig = a.drift.check.bind(a.drift);
-    a.drift.check = vi.fn(async () => {
-      await gate;
-      return orig();
-    }) as any;
+    const g = gatedCheck(null);
+    a.drift.check = g.fn as any;
     const A = f.call("POST /viewed", { binding: "o/r#1", body: { paths: [`${P}a.md`], viewed: true } });
-    await sleep(30);
+    await g.atGate;
     // redetect queues behind A; then the write for b.md arrives: it passed the binding check (the server is still on PR 1)
     const R = f.call("POST /redetect", { binding: "o/r#1" });
-    await sleep(150);
+    await drained();
     const B = f.call("POST /viewed", { binding: "o/r#1", body: { paths: [`${P}b.md`], viewed: true } });
-    await sleep(30);
-    release();
+    await drained();
+    g.release();
     const [, redetect, queued] = await Promise.all([A, R, B]);
     expect((redetect.body as ApiState).binding).toBe("o/r#2");
     expect(queued.status).toBe(409);
@@ -184,27 +201,24 @@ describe("every write route re-checks inside the mutex", () => {
     const reg = registerApi(f as any, { root: realpathSync(mkdtempSync(join(tmpdir(), "prr-bind-"))), contentPrefix: P, loadDeps });
     await f.call("GET /state");
     // A: holds the mutex, then fails its own head check without writing anything
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    a.drift.check = vi.fn(async () => {
-      await gate;
-      return { ok: true, localHead: HEAD, prHead: "f".repeat(40), checkedAt: null };
-    }) as any;
+    const g = gatedCheck("f".repeat(40));
+    a.drift.check = g.fn as any;
+    const release = g.release;
     const A = f.call("POST /viewed", { binding: "o/r#1", body: { paths: [`${P}a.md`], viewed: true } });
-    await sleep(30);
+    await g.atGate; // A really holds the mutex now
     // from here on, nothing may read or write PR 1's store or client for W's sake
     const storeUpdate = vi.spyOn(a.store, "update");
     const storeRead = vi.spyOn(a.store, "read");
-    const checkBefore = (a.drift.check as any).mock.calls.length;
+    const checkBefore = g.fn.mock.calls.length;
     let settled = false;
     if (spec === "POST /submit") {
       // a submit in flight makes the real /redetect refuse (it queues first, and sees the flag), so the switch is simulated
       // by dropping the deps, which is what /redetect does to them
       const R = f.call("POST /redetect", { binding: "o/r#1" });
-      await sleep(150);
+      await drained(); // R is queued on the mutex
       const W = f.call(spec, { binding: "o/r#1", body });
       W.then(() => (settled = true));
-      await sleep(60);
+      await drained();
       expect(settled).toBe(false); // queued behind A: it passed the binding check
       reg.reset();
       await f.call("GET /state"); // PR 2 is now the active one
@@ -216,10 +230,10 @@ describe("every write route re-checks inside the mutex", () => {
       return { a, b, res: await W, checkBefore, storeUpdate, storeRead, settledBefore: settled };
     }
     const switched = f.call("POST /redetect", { binding: "o/r#1" }); // queues behind A
-    await sleep(150);
+    await drained(); // the switch is queued on the mutex, ahead of W
     const W = f.call(spec, { binding: "o/r#1", body });
     W.then(() => (settled = true));
-    await sleep(60);
+    await drained();
     expect(settled).toBe(false); // queued: it passed the binding check while the server was still on PR 1
     expect(loadDeps).toHaveBeenCalledTimes(1); // and the switch has not happened yet
     release();
