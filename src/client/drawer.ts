@@ -324,6 +324,10 @@ export class Drawer {
     });
     this.submitBtn.addEventListener("click", () => this.submitDlg.open());
     this.viewed.onError = (m) => this.flash(m, "err");
+    this.viewed.onSuperseded = () => {
+      this.flash("A change was not saved: a newer change to it was already recorded. Showing the current state.", "err");
+      void this.reloadState();
+    };
     this.viewed.onStale = (d) => {
       const s2 = this.state;
       if (!s2) return;

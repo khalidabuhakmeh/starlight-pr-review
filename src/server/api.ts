@@ -1214,7 +1214,20 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       // intent per unit applies: that is safe because the client only keeps the latest intent per unit and removes it once confirmed.
       // The one thing a restart cannot catch is a stale duplicate delivered after it.
       const seen = (lastOrd.get(d) ?? (lastOrd.set(d, new Map()), lastOrd.get(d)!));
-      const okOrd = (unit: string, key: string) => !ords || (seen.get(unit) ?? 0) < ords.get(key)!;
+      // A stored key that is more than a few seconds AHEAD of this machine's clock cannot be a real earlier intent: the browser shares this
+      // clock (loopback), so it was made before the clock moved back. It is discarded, so the user's later action is not ignored.
+      const AHEAD = 5_000;
+      const nowMs = Date.now();
+      const olderPaths = new Set<string>(); // entries ignored because a NEWER intent was already applied (a real loss the page must show)
+      const okOrd = (unit: string, key: string, path: string) => {
+        if (!ords) return true;
+        let stored = seen.get(unit) ?? 0;
+        if (stored > nowMs + AHEAD) stored = 0;
+        const k = ords.get(key)!;
+        if (stored < k) return true;
+        if (stored > k) olderPaths.add(path); // equal = the same intent again (a replay): applied already, nothing lost
+        return false;
+      };
       const applyFps: string[] = [];
       const applyPaths: string[] = [];
       const record: Array<[string, number]> = [];
@@ -1225,7 +1238,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
         if (!ok) skippedBy.set(p, (skippedBy.get(p) ?? 0) + 1);
       };
       for (const fp of fps) {
-        const ok = okOrd(`f:${fp}`, `f:${fp}`);
+        const ok = okOrd(`f:${fp}`, `f:${fp}`, owner.get(fp)!);
         tally(owner.get(fp)!, ok);
         if (ok) {
           applyFps.push(fp);
@@ -1236,11 +1249,11 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       for (const p of paths) {
         const hs = (d.index.get(p)?.hunks ?? []).map((h) => `f:${h.fingerprint!}`);
         const units = hs.length ? hs : [`p:${p}`];
-        const ok = units.some((u) => okOrd(u, `p:${p}`));
+        const ok = units.map((u) => okOrd(u, `p:${p}`, p)).some(Boolean);
         tally(p, ok);
         if (ok) {
           applyPaths.push(p);
-          pathUnits.set(p, units.filter((u) => okOrd(u, `p:${p}`)));
+          pathUnits.set(p, units.filter((u) => okOrd(u, `p:${p}`, p)));
           if (ords) for (const u of pathUnits.get(p)!) record.push([u, ords.get(`p:${p}`)!]);
         }
       }
@@ -1309,7 +1322,7 @@ export function registerApi(channel: Routable, opts: ApiOptions): { reset(): voi
       for (const p of affectedAll) {
         const syncError = failed.get(p);
         const viewed = models.get(p)?.viewed ?? fileModel(d, st, d.files.find((x) => x.filename === p)!, local).viewed;
-        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(superseded.has(p) ? { superseded: true } : {}) });
+        results.push({ path: p, viewed, githubViewed: d.viewedStates?.get(p) ?? null, ...(syncError ? { syncError } : {}), ...(olderPaths.has(p) ? { superseded: true } : {}) });
       }
       const all = d.files.map((f) => fileModel(d, st, f, local));
       const resp: ViewedResponse = { files: results, progress: progressOf(all), ...(d.dryRun ? { dryRun: true } : {}) };

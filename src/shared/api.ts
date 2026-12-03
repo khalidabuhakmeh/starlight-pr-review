@@ -343,7 +343,7 @@ export interface ViewedFileResult {
   viewed: boolean;
   githubViewed: GithubViewedState | null;
   syncError?: string;
-  /** Every entry of this request for this file was older than what the server already has: ignored, not an error. */
+  /** At least one entry of this request for this file was NOT applied because a newer intent for it was already applied. The toggle did not stick: the client must show the server's state. (A replay of an already applied intent is not reported.) */
   superseded?: boolean;
 }
 export interface ViewedResponse {

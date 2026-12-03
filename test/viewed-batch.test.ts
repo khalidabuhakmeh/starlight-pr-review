@@ -219,7 +219,7 @@ describe("POST /viewed ordered intents (ords)", () => {
     expect((r.body as ViewedResponse).files[0]).toMatchObject({ viewed: false, githubViewed: "UNVIEWED" });
     expect(t.gh.mutations().map((m) => /unmark/.test(m.query!))).toEqual([false, true]);
   });
-  it("a replay of an already applied intent is a no-op: no write, no GitHub call, reported superseded", async () => {
+  it("a replay of an already applied intent is a no-op: no write, no GitHub call, and not reported as lost", async () => {
     const t = build();
     await t.client.loadPullRequest();
     const body = { paths: [names[0]!, names[1]!], viewed: true, ords: { [key(names[0]!)]: 100, [key(names[1]!)]: 101 } };
@@ -227,9 +227,43 @@ describe("POST /viewed ordered intents (ords)", () => {
     const stored = JSON.stringify(t.deps.store.read());
     t.gh.calls.length = 0;
     const r = (await t.post(body)).body as ViewedResponse;
-    expect(r.files.every((f) => f.superseded && f.viewed)).toBe(true);
+    expect(r.files.every((f) => f.superseded === undefined && f.viewed)).toBe(true); // the same intent again: applied already, nothing was lost
     expect(t.gh.mutations()).toHaveLength(0);
     expect(JSON.stringify(t.deps.store.read())).toBe(stored);
+  });
+  it("a stored key far AHEAD of this machine's clock is stale (the clock went back): it is discarded and the later intent applies", async () => {
+    const T = 1_900_000_000_000;
+    const now = vi.spyOn(Date, "now");
+    try {
+      for (const back of [45_000, 300_000]) {
+        const t = build();
+        await t.client.loadPullRequest();
+        now.mockReturnValue(T + back);
+        expect((await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: T + back } })).status).toBe(200);
+        now.mockReturnValue(T); // the clock moves back by `back`
+        const r = (await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: T } })).body as ViewedResponse;
+        expect(r.files[0], `back ${back}`).toMatchObject({ viewed: false });
+        expect(r.files[0]!.superseded).toBeUndefined();
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+  it("a small rollback (within the 5 s allowance) keeps the client's growing key accepted; a genuinely older key is reported as lost", async () => {
+    const T = 1_900_000_000_000;
+    const now = vi.spyOn(Date, "now");
+    try {
+      const t = build();
+      await t.client.loadPullRequest();
+      now.mockReturnValue(T + 3_000);
+      await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: T + 3_000 } });
+      now.mockReturnValue(T);
+      expect(((await t.post({ paths: [names[0]!], viewed: false, ords: { [key(names[0]!)]: T + 3_001 } })).body as ViewedResponse).files[0]).toMatchObject({ viewed: false });
+      const lost = (await t.post({ paths: [names[0]!], viewed: true, ords: { [key(names[0]!)]: T + 2_000 } })).body as ViewedResponse;
+      expect(lost.files[0]).toMatchObject({ viewed: false, superseded: true });
+    } finally {
+      now.mockRestore();
+    }
   });
   it("keys are per change: an older key on one change is skipped while a newer one on another applies, in the same request", async () => {
     const t = build();
@@ -238,7 +272,7 @@ describe("POST /viewed ordered intents (ords)", () => {
     await t.post({ fingerprints: [fp(0)], viewed: true, ords: { [`f:${fp(0)}`]: 500 } });
     const r = (await t.post({ fingerprints: [fp(0), fp(1)], viewed: false, ords: { [`f:${fp(0)}`]: 400, [`f:${fp(1)}`]: 400 } })).body as ViewedResponse;
     const [a, b] = r.files;
-    expect(a).toMatchObject({ path: names[0], viewed: true, superseded: true }); // 400 < 500: ignored
+    expect(a).toMatchObject({ path: names[0], viewed: true, superseded: true }); // 400 < 500: ignored, and reported as not applied
     expect(b!.superseded).toBeUndefined(); // fp(1) was never seen
   });
   it("without ords the request is applied as before (unordered callers)", async () => {

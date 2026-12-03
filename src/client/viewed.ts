@@ -30,8 +30,10 @@ function nextOrd(): number {
     /* none */
   }
   const now = Date.now();
-  let o = Math.max(last + 1, now);
-  if (o > now + 30_000) o = now; // a clock that went backwards must not push keys past what the server accepts (now + 60 s)
+  // Monotonic within the tab. Only when the clock has visibly gone BACK (the stored key is more than 5 s ahead) is the key taken from the clock
+  // again, lower than the previous one: the server (same machine, same clock) recognises a stored key that far ahead as stale and discards it,
+  // so this later intent is applied, not ignored. Smaller rollbacks keep growing from `last`, which the server accepts (limit: now + 60 s).
+  const o = last > now + 5_000 ? now : Math.max(last + 1, now);
   try {
     session().setItem(ORD_KEY, String(o));
   } catch {
@@ -70,12 +72,16 @@ export class ViewedStore {
   onError: (msg: string) => void = () => {};
   /** Called when the server says the PR moved on (409 reason "pr-updated"). */
   onStale: (d: { indexedHead?: string; prHead?: string }) => void = () => {};
+  /** Called when the server did NOT apply a toggle because a newer intent for the same change was already applied (the toggle did not stick). */
+  onSuperseded: (paths: string[]) => void = () => {};
 
   private seq = 0;
   /** Newest local intent per unit. */
   private latest = new Map<Unit, { seq: number; viewed: boolean; ord: number }>();
   /** Units whose newest intent the server has confirmed (they stay in `confirmed` while a newer intent of another unit is still pending). */
   private acked = new Set<Unit>();
+  /** Every ordering key this page has created: its own entries in the shared queue may be replaced by its newer intent even when that key is lower (clock rollback). */
+  private myOrds = new Set<number>();
   /** Newest key per unit this page has settled with the server (confirmed, or rolled back): what it may remove from the shared queue. */
   private settled = new Map<Unit, number>();
   /** Keepalive sends already made by this page (`unit:ord`), and their encoded bytes: the browser's budget is shared and not refilled. */
@@ -278,10 +284,11 @@ export class ViewedStore {
     const binding = s.binding ?? null;
     let g = file.groups.find((x) => x.binding === binding && x.head === (s.pr?.headRefOid ?? ""));
     if (!g) file.groups.push((g = { binding, head: (s.pr?.headRefOid ?? ""), items: {} }));
-    for (const [u, o] of this.settled) if (g.items[u] && g.items[u]!.o <= o) delete g.items[u];
+    for (const [u, o] of this.settled) if (g.items[u] && (g.items[u]!.o <= o || this.myOrds.has(g.items[u]!.o))) delete g.items[u];
     for (const u of this.unconfirmed()) {
       const l = this.latest.get(u)!;
-      if (!g.items[u] || g.items[u]!.o < l.ord) g.items[u] = { v: l.viewed, o: l.ord };
+      const cur = g.items[u];
+      if (!cur || cur.o < l.ord || this.myOrds.has(cur.o)) g.items[u] = { v: l.viewed, o: l.ord };
     }
     this.writeQueue(file);
   }
@@ -306,6 +313,11 @@ export class ViewedStore {
   // ---- units ----
   private unitsOf(f: ApiFile): Unit[] {
     return f.hunks.length ? f.hunks.filter((h) => h.fingerprint).map((h) => unitOf(h.fingerprint)) : [pathUnit(f.path)];
+  }
+  private pathOf(s: ApiState, u: Unit): string {
+    if (u.startsWith("p:")) return u.slice(2);
+    const fp = u.slice(2);
+    return s.files.find((f) => f.hunks.some((h) => h.fingerprint === fp))?.path ?? "";
   }
   private value(s: ApiState, u: Unit): boolean | undefined {
     if (u.startsWith("p:")) return s.files.find((f) => f.path === u.slice(2))?.viewed;
@@ -347,6 +359,7 @@ export class ViewedStore {
     if (!known.length) return Promise.resolve(true);
     const seq = ++this.seq;
     const ord = nextOrd();
+    this.myOrds.add(ord);
     for (const u of known) {
       if (!this.confirmed.has(u)) this.confirmed.set(u, this.value(s, u)!);
       this.setLocal(s, u, req.viewed);
@@ -454,9 +467,19 @@ export class ViewedStore {
     try {
       const r = await api.viewed(body);
       if (this.disposed) return true;
+      // `superseded` is NOT a confirmation: the server ignored the intent because a newer one was already applied. A unit with no newer
+      // local intent is dropped from the queue (never re-sent) and the page is told to show the server's real state.
+      const lostPaths = new Set(r.files.filter((f) => f.superseded).map((f) => f.path));
+      const lost = units.filter((u) => lostPaths.has(this.pathOf(s, u)) && (this.latest.get(u)?.seq ?? 0) === seqs.get(u));
       for (const u of units) {
-        this.confirmed.set(u, viewed);
         this.settle(u, sentOrd.get(u));
+        if (lost.includes(u)) {
+          this.confirmed.delete(u);
+          this.latest.delete(u);
+          this.acked.delete(u);
+          continue;
+        }
+        this.confirmed.set(u, viewed);
         if ((this.latest.get(u)?.seq ?? 0) === seqs.get(u)) this.acked.add(u); // no newer intent: the server has this unit's newest word
       }
       for (const f of r.files) {
@@ -470,6 +493,10 @@ export class ViewedStore {
         for (const u of units) this.confirmed.delete(u);
       }
       this.emit();
+      if (lost.length) {
+        this.onSuperseded([...new Set(lost.map((u) => this.pathOf(s, u)))]);
+        return false;
+      }
       return true;
     } catch (e) {
       if (this.disposed) return false;

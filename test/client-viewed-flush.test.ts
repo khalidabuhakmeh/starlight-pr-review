@@ -430,6 +430,17 @@ describe("the drawer", () => {
     Object.defineProperty(e, "persisted", { value: true });
     window.dispatchEvent(e);
   };
+  it("a superseded answer shows a message and revalidates /state", async () => {
+    const d = await mount();
+    api.viewed.mockResolvedValueOnce({ files: [{ path: P, viewed: false, githubViewed: null, superseded: true }], progress: { viewed: 0, total: 4 } });
+    const before = api.state.mock.calls.length;
+    const flash = vi.spyOn(d as any, "flash");
+    expect(await d.viewed.set({ fingerprints: [fp(0)], viewed: true })).toBe(false);
+    await flush();
+    expect(api.state.mock.calls.length).toBeGreaterThan(before);
+    expect(flash).toHaveBeenCalledWith(expect.stringMatching(/not saved/), "err");
+    expect(queue()).toBeNull();
+  });
   it("bfcache restore, success: unconfirmed intents are re-sent through the normal path, then /state is revalidated", async () => {
     const d = await mount();
     const h = hold();
