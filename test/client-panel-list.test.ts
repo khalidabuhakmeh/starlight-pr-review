@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import type { ApiFile } from "../src/shared/api.js";
-import { fileSection, fileTail, fileTitle, groupFiles, matchesFilter, Panel } from "../src/client/panel.js";
+import { fileSection, fileTail, fileTitle, fitRename, groupFiles, matchesFilter, Panel, renameTail } from "../src/client/panel.js";
 
 const f = (path: string, url: string | undefined, extra: Record<string, unknown> = {}): ApiFile =>
   ({ path, url, isPage: !!url, status: "modified", additions: 1, deletions: 0, diffUrl: "https://x", hunks: [], viewed: false, githubViewed: null, ...extra }) as ApiFile;
@@ -47,6 +47,48 @@ describe("file list labels", () => {
     expect([...tail.querySelectorAll(".pth-dir")].map((e) => e.textContent)).toEqual(["/legacy/another/very/long/path", "/guides/some/very/long"]);
     expect([...tail.querySelectorAll(".pth-sep")].map((e) => e.textContent)).toEqual(["/", "/"]);
     expect(panel.root.querySelector(".fname")!.getAttribute("title")).toContain("/legacy/another/very/long/path/old-name/ → /guides/some/very/long/new-name/");
+  });
+  describe("rename fit (a measured, self-drawn elision)", () => {
+    const FROM = "/reference/legacy/migration/";
+    const TO = "/guides/upgrade-to-2/";
+    const m = (t: string) => t.length; // 1px per character: "…" is 1px
+    const mk = () => renameTail(FROM, TO);
+    const cuts = (t: HTMLElement) => [...t.querySelectorAll<HTMLElement>(".pth-dir, .pth-base")].map((e) => e.getAttribute("data-cut"));
+    const ells = (t: HTMLElement) => [...t.querySelectorAll<HTMLElement>(".pth-ell")].map((e) => e.hasAttribute("data-on"));
+    it("fits whole when there is room: no cut, no ellipsis element shown", () => {
+      const t = mk();
+      expect(fitRename(t, 60, m)).toBe(1);
+      expect(cuts(t)).toEqual([null, null, null, null]);
+      expect(ells(t)).toEqual([false, false, false, false]);
+    });
+    it("a medium width cuts only the directories, at a character, and keeps the last segments whole", () => {
+      const t = mk();
+      expect(fitRename(t, 44, m)).toBe(2);
+      expect(t.querySelector<HTMLElement>(".pth-dir")!.getAttribute("data-cut")).toBe("8"); // "/referen" + "…" fills the 9px share exactly
+      expect(t.querySelector<HTMLElement>(".pth-dir")!.style.width).toBe("8px"); // clipped at the character: no partial-glyph gap before the "…"
+      expect(cuts(t)).toEqual(["8", null, null, null]);
+      expect(ells(t)).toEqual([true, false, false, false]);
+      expect([...t.querySelectorAll(".pth-base")].map((e) => e.textContent)).toEqual(["migration/", "upgrade-to-2/"]);
+    });
+    it("a very narrow width collapses the directories to '…' and cuts the last segments too, never a hard cut", () => {
+      const t = mk();
+      expect(fitRename(t, 25, m)).toBe(3);
+      expect(cuts(t)).toEqual(["0", "8", "0", "8"]);
+      expect(ells(t)).toEqual([true, true, true, true]);
+      // the pair stays within the width: 2 dir ellipses + 2 seps + arrow + 2 x (8 chars + ellipsis)
+      expect(1 + 1 + 1 + 1 + 3 + 9 + 9).toBeLessThanOrEqual(25);
+    });
+    it("refits when the width changes, and the text content never changes", () => {
+      const t = mk();
+      const full = "/reference/legacy/migration/ → /guides/upgrade-to-2/";
+      expect(t.textContent).toBe(full);
+      fitRename(t, 25, m);
+      fitRename(t, 44, m);
+      expect(cuts(t)).toEqual(["8", null, null, null]);
+      fitRename(t, 80, m);
+      expect(cuts(t)).toEqual([null, null, null, null]);
+      expect(t.textContent).toBe(full);
+    });
   });
   it("the filter matches title, route and path with every term", () => {
     const x = f("src/content/docs/guides/ui/logout/index.md", "/guides/ui/logout/", { title: "Logout" });
