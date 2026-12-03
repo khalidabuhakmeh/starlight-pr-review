@@ -134,12 +134,16 @@ export function renameTail(from: string, to: string, fits?: RenameFits): HTMLEle
 // ---- grapheme-safe cutting: a cut never splits a surrogate pair or detaches a combining mark
 let segmenter: Intl.Segmenter | null | undefined;
 const segCache = new Map<string, string[]>();
-/** The text as user-perceived characters (grapheme clusters; code points where Intl.Segmenter is missing). Cached per string. */
+/** The one segmenter, or null where Intl.Segmenter is missing: then no measured cut is made at all (the CSS clipping stays; the browser never splits a grapheme). */
+function getSegmenter(): Intl.Segmenter | null {
+  if (segmenter === undefined) segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  return segmenter;
+}
+/** The text as user-perceived characters (grapheme clusters), cached per string. Callers check {@link getSegmenter} first. */
 export function graphemes(text: string): string[] {
   let r = segCache.get(text);
   if (r) return r;
-  if (segmenter === undefined) segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
-  r = segmenter ? [...segmenter.segment(text)].map((x) => x.segment) : Array.from(text);
+  r = [...getSegmenter()!.segment(text)].map((x) => x.segment);
   if (segCache.size >= 500) segCache.clear(); // paths come from one PR: this only bounds a very long session
   segCache.set(text, r);
   return r;
@@ -198,6 +202,10 @@ export function fitRename(tail: HTMLElement, avail: number, m: Measure): 1 | 2 |
   };
   const clear = () => paths.forEach((x) => (cut(x.dir, x.dirEll, null), cut(x.base, x.baseEll, null)));
   clear();
+  if (!getSegmenter()) {
+    tail.classList.remove("fit"); // no grapheme segmentation: leave the plain CSS clipping in charge
+    return 1;
+  }
   tail.classList.add("fit");
   const ell = m("…");
   const arrow = m(" → ");
@@ -238,7 +246,7 @@ function measureFor(tail: HTMLElement): Measure | undefined {
     canvasCtx = null;
   }
   const ctx = canvasCtx;
-  if (!ctx) return undefined;
+  if (!ctx || !getSegmenter()) return undefined;
   const cs = getComputedStyle(tail);
   ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
   return (text) => ctx.measureText(text).width;

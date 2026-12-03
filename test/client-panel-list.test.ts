@@ -125,14 +125,30 @@ describe("file list labels", () => {
       expect(kept.includes("🎉") ? kept.indexOf("🎉") === 6 : true).toBe(true); // kept whole, or not at all
       expect(kept.join("")).not.toMatch(/[\uD800-\uDBFF]$/);
     });
-    it("falls back to code points when Intl.Segmenter is missing", async () => {
+    it("without Intl.Segmenter there is no JS cut: the CSS clipping stays, and the text and title stay whole", async () => {
       vi.resetModules();
       const seg = Intl.Segmenter;
       // @ts-expect-error simulate an older engine
       delete Intl.Segmenter;
       try {
         const mod = await import("../src/client/panel.js");
-        expect(mod.graphemes("a🎉b")).toEqual(["a", "🎉", "b"]);
+        for (const [from, to] of [["/docs/cafe\u0301-menu/", "/docs/other/place/"], ["/docs/🎉-party/notes/", "/z/"]] as const) {
+          for (let avail = 1; avail <= 30; avail++) {
+            const t = mod.renameTail(from, to);
+            expect(mod.fitRename(t, avail, (x: string) => Array.from(x).length)).toBe(1);
+            expect(t.querySelector("[data-cut]")).toBeNull();
+            expect(t.querySelector(".pth-ell[data-on]")).toBeNull();
+            expect(t.querySelector<HTMLElement>(".pth-dir")!.style.width).toBe("");
+            expect(t.classList.contains("fit")).toBe(false); // the CSS fallback rules (text-overflow) still apply
+            expect(t.textContent).toBe(`${from} → ${to}`);
+          }
+        }
+        // through a panel row: title and text stay whole
+        const panel = new mod.Panel({ onChange() {} });
+        document.body.replaceChildren(panel.root);
+        panel.render([f("p/n.md", "/s/n/", { title: "N", status: "renamed", previousUrl: "/docs/cafe\u0301-menu/" })]);
+        expect(panel.root.querySelector(".ftail.rn")!.textContent).toBe("/docs/cafe\u0301-menu/ → /s/n/");
+        expect(panel.root.querySelector(".fname")!.getAttribute("title")).toContain("/docs/cafe\u0301-menu/ → /s/n/");
       } finally {
         (Intl as any).Segmenter = seg;
       }
