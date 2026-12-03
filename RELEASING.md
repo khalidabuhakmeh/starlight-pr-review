@@ -65,6 +65,14 @@ On npmjs.com, open the package, then **Settings → Trusted Publisher → GitHub
 - Repository: `starlight-pr-review`
 - Workflow filename: `release.yml`
 - Environment: `npm-publish` (required; this is what limits publishing to `main`)
+- Allowed actions: tick **Allow npm publish**. Entries created after 3 September 2026 allow only `npm stage publish` by
+  default, and the workflow runs `npm publish`. npm marks this "not recommended" because staged publishing would require
+  a 2FA approval for every version. Here a release already needs an admin-only `v*` tag and the `npm-publish`
+  environment, which only `main` can use. If you want the approval step anyway, leave the box unticked and change the
+  workflow to `npm stage publish`.
+
+A new trusted publisher entry must complete its first successful publish within 2 days, or it expires and has to be
+deleted and created again.
 
 Optionally, under **Publishing access**, require two-factor authentication and disallow tokens. No `NPM_TOKEN` secret is
 needed.
@@ -92,5 +100,8 @@ needed.
 - A bad version cannot be re-published. Fix forward with a patch release; use `npm deprecate` on the bad one if needed.
 - `E404` or permission errors from the workflow usually mean the trusted publisher entry does not match the repository,
   workflow filename (`release.yml`) or environment (`npm-publish`) exactly.
+- `E403 ... OIDC permission denied for this action` right after "Signed provenance statement": the trusted publisher
+  entry doesn't allow direct publishing. Tick **Allow npm publish** on the entry, save, and re-run the failed job
+  (`gh run rerun <run-id> --failed`). No new tag is needed.
 - Both jobs are skipped when the workflow is started from a branch other than `main`; start it from `main`.
 - "is not on main" or "does not exist": tag the merged commit on `main` (step 2 above) and run the workflow again.
