@@ -22,7 +22,8 @@ const cli = (dir: string) => {
   }
 };
 
-describe("build guard", () => {
+// Spawns processes; Windows spawns are slow. Generous but bounded.
+describe("build guard", { timeout: 20_000 }, () => {
   it("fails on tagged HTML and on a JS bundle with __PR_REVIEW__, naming files and matches", () => {
     const dir = mk({
       "index.html": '<html><body><p data-pr-src="astro/x.md" data-pr-lines="3-4">hi</p></body></html>',

@@ -113,21 +113,188 @@ export function groupFiles<T extends FileX>(files: T[]): Array<{ key: string; la
     .map(({ g }) => ({ key: g.key, label: g.label, files: g.files }));
 }
 
-/** One path for a rename: the directory gives way (ellipsis) while the last segment stays whole, so the text keeps both ends readable. The text content is still the full path. */
+/** One path for a rename: directory, the separator before the last segment, and the last segment. The text content is always the full path; any elision is drawn by {@link fitRename}. */
 function pathSpan(p: string): HTMLElement {
   const trimmed = p.endsWith("/") && p.length > 1 ? p.slice(0, -1) : p;
   const i = trimmed.lastIndexOf("/");
   const w = el("span", "pth");
-  // the separator before the last segment stays outside the shrinking directory, so the elision reads "/ref…/migration/"
-  w.append(el("span", "pth-dir", i > 0 ? trimmed.slice(0, i) : ""));
+  // the separator before the last segment stays outside the elided directory, so the elision reads "/ref…/migration/"
+  w.append(el("span", "pth-dir", i > 0 ? trimmed.slice(0, i) : ""), el("span", "pth-ell pth-ell-dir"));
   if (i >= 0) w.append(el("span", "pth-sep", "/"));
-  w.append(el("span", "pth-base", trimmed.slice(i + 1) + (trimmed === p ? "" : "/")));
+  w.append(el("span", "pth-base", trimmed.slice(i + 1) + (trimmed === p ? "" : "/")), el("span", "pth-ell pth-ell-base"));
   return w;
 }
-export function renameTail(from: string, to: string): HTMLElement {
+export function renameTail(from: string, to: string, fits?: RenameFits): HTMLElement {
   const t = el("span", "ftail rn");
   t.append(pathSpan(from), el("span", "pth-arrow", " → "), pathSpan(to));
+  fits?.watch(t);
   return t;
+}
+
+// ---- grapheme-safe cutting: a cut never splits a surrogate pair or detaches a combining mark
+let segmenter: Intl.Segmenter | null | undefined;
+const segCache = new Map<string, string[]>();
+/** The one segmenter, or null where Intl.Segmenter is missing: then no measured cut is made at all (the CSS clipping stays; the browser never splits a grapheme). */
+function getSegmenter(): Intl.Segmenter | null {
+  if (segmenter === undefined) segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  return segmenter;
+}
+/** The text as user-perceived characters (grapheme clusters), cached per string. Callers check {@link getSegmenter} first. */
+export function graphemes(text: string): string[] {
+  let r = segCache.get(text);
+  if (r) return r;
+  r = [...getSegmenter()!.segment(text)].map((x) => x.segment);
+  if (segCache.size >= 500) segCache.clear(); // paths come from one PR: this only bounds a very long session
+  segCache.set(text, r);
+  return r;
+}
+
+/** Width in px of a string in the tail's font. */
+export type Measure = (text: string) => number;
+
+/** Largest number n of grapheme clusters of `text` with measure(first n) + ell <= budget (0 when even one does not fit). */
+function prefixFor(text: string, budget: number, ell: number, m: Measure): number {
+  const g = graphemes(text);
+  let lo = 0;
+  let hi = g.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (m(g.slice(0, mid).join("")) + ell <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/** Split `room` between two pieces that each want `want[i]`: equal shares, with what one does not need going to the other. */
+function share(want: [number, number], room: number): [number, number] {
+  const half = room / 2;
+  if (want[0] <= half) return [want[0], Math.max(0, room - want[0])];
+  if (want[1] <= half) return [Math.max(0, room - want[1]), want[1]];
+  return [half, half];
+}
+
+/**
+ * Fit a rename tail ("old → new") into `avail` px by drawing the elision itself, so no partial-character gap is left:
+ *  1. both paths whole when they fit;
+ *  2. else only the directories give way ("/ref…/migration/"), each cut at a character with a real "…" after it;
+ *  3. else the directories collapse to "…" and the last segments are cut too ("…/migr… → …/upgr…"), so the row never ends on a hard cut.
+ * The DOM text never changes (the cut is a clipped width plus a pseudo-element "…"), so the text content and accessible name stay the full pair.
+ * Returns the tier used (1, 2 or 3).
+ */
+export function fitRename(tail: HTMLElement, avail: number, m: Measure): 1 | 2 | 3 {
+  const paths = [...tail.querySelectorAll<HTMLElement>(".pth")].map((p) => ({
+    dir: p.querySelector<HTMLElement>(".pth-dir")!,
+    dirEll: p.querySelector<HTMLElement>(".pth-ell-dir")!,
+    base: p.querySelector<HTMLElement>(".pth-base")!,
+    baseEll: p.querySelector<HTMLElement>(".pth-ell-base")!,
+    sepW: p.querySelector(".pth-sep") ? m("/") : 0,
+  }));
+  const cut = (node: HTMLElement, ellNode: HTMLElement, n: number | null) => {
+    if (n === null) {
+      node.style.removeProperty("width");
+      node.removeAttribute("data-cut");
+      ellNode.removeAttribute("data-on");
+      return;
+    }
+    node.style.width = `${m(graphemes(node.textContent ?? "").slice(0, n).join(""))}px`;
+    node.setAttribute("data-cut", String(n));
+    ellNode.setAttribute("data-on", "");
+  };
+  const clear = () => paths.forEach((x) => (cut(x.dir, x.dirEll, null), cut(x.base, x.baseEll, null)));
+  clear();
+  if (!getSegmenter()) {
+    tail.classList.remove("fit"); // no grapheme segmentation: leave the plain CSS clipping in charge
+    return 1;
+  }
+  tail.classList.add("fit");
+  const ell = m("…");
+  const arrow = m(" → ");
+  const t = paths.map((x) => ({ d: x.dir.textContent ?? "", b: x.base.textContent ?? "" }));
+  const wd = t.map((x) => m(x.d));
+  const wb = t.map((x) => m(x.b));
+  const seps = paths.reduce((n, x) => n + x.sepW, 0);
+  if (wd[0]! + wd[1]! + wb[0]! + wb[1]! + seps + arrow <= avail) return 1;
+  const dirsOn = t.map((x) => x.d.length > 0);
+  const fixed2 = wb[0]! + wb[1]! + seps + arrow;
+  const need = dirsOn.filter(Boolean).length * ell;
+  if (avail - fixed2 >= need) {
+    // tier 2: only the directories give way
+    const [b0, b1] = share([dirsOn[0] ? wd[0]! : 0, dirsOn[1] ? wd[1]! : 0], avail - fixed2);
+    [b0, b1].forEach((budget, i) => {
+      if (!dirsOn[i] || wd[i]! <= budget) return;
+      cut(paths[i]!.dir, paths[i]!.dirEll, prefixFor(t[i]!.d, Math.max(budget, ell), ell, m));
+    });
+    return 2;
+  }
+  // tier 3: directories collapse to "…", the last segments are cut as well
+  paths.forEach((x, i) => dirsOn[i] && cut(x.dir, x.dirEll, 0));
+  const room = avail - seps - arrow - need;
+  const [c0, c1] = share([wb[0]!, wb[1]!], Math.max(0, room));
+  [c0, c1].forEach((budget, i) => {
+    if (wb[i]! <= budget) return;
+    cut(paths[i]!.base, paths[i]!.baseEll, prefixFor(t[i]!.b, budget, ell, m));
+  });
+  return 3;
+}
+
+let canvasCtx: CanvasRenderingContext2D | null | undefined;
+/** A measure for the tail's own font, or undefined where there is no canvas (then the plain CSS clipping stays). */
+function measureFor(tail: HTMLElement): Measure | undefined {
+  try {
+    canvasCtx ??= document.createElement("canvas").getContext("2d");
+  } catch {
+    canvasCtx = null;
+  }
+  const ctx = canvasCtx;
+  if (!ctx || !getSegmenter()) return undefined;
+  const cs = getComputedStyle(tail);
+  ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  return (text) => ctx.measureText(text).width;
+}
+
+/**
+ * Re-fits rename tails when their width changes (drawer resize, row layout). Owned by one Panel: it observes only that panel's current rename rows,
+ * lets go of rows that are replaced, and disconnects on dispose, so no removed row is kept alive.
+ */
+export class RenameFits {
+  private ro?: ResizeObserver;
+  private tails = new Set<HTMLElement>();
+  private dead = false;
+  /** The rows currently observed (for tests and debugging). */
+  get observed(): ReadonlySet<HTMLElement> {
+    return this.tails;
+  }
+  watch(tail: HTMLElement) {
+    if (this.dead || typeof ResizeObserver === "undefined") return;
+    this.ro ??= new ResizeObserver((entries) => {
+      for (const e of entries) {
+        const t = e.target as HTMLElement;
+        if (!this.tails.has(t) || !t.isConnected) continue;
+        const m = measureFor(t);
+        if (m && e.contentRect.width > 0) fitRename(t, e.contentRect.width, m);
+      }
+    });
+    this.tails.add(tail);
+    this.ro.observe(tail);
+  }
+  /** Stop observing every tail inside `root` (call before the rows are replaced). */
+  releaseWithin(root: Element) {
+    for (const t of [...this.tails]) if (root.contains(t)) this.unwatch(t);
+  }
+  /** Stop observing every tail that is not inside `root` (rows that were built but replaced or never attached). */
+  keepOnly(root: Element) {
+    for (const t of [...this.tails]) if (!root.contains(t)) this.unwatch(t);
+  }
+  private unwatch(t: HTMLElement) {
+    this.tails.delete(t);
+    this.ro?.unobserve(t);
+  }
+  dispose() {
+    this.dead = true;
+    this.tails.clear();
+    this.ro?.disconnect();
+    this.ro = undefined;
+  }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -179,6 +346,8 @@ export class Panel {
   private filterInput = el("input", "filter");
   private goCurrent = el("button", "go-current", "Current page");
   private lists = el("div", "lists");
+  /** Observes this panel's rename rows only; released with the rows, disconnected on dispose. */
+  readonly fits = new RenameFits();
 
   constructor(private deps: PanelDeps) {
     try {
@@ -237,6 +406,7 @@ export class Panel {
   /** Panel (and drawer) teardown: nothing may keep observing, fetching or holding object URLs. */
   dispose() {
     this.pruneWidgets(new Set());
+    this.fits.dispose();
   }
 
   /** Expand the file and open the change's source diff in the modal (also used when a change has nothing to point at on the page). */
@@ -365,7 +535,9 @@ export class Panel {
     });
     frag.append(toggle);
     if (this.ui.viewedOpen && !toggle.hidden) frag.append(this.groupedList(viewed, "viewed"));
+    this.fits.releaseWithin(this.lists); // unobserve the old rows before they are dropped
     this.lists.replaceChildren(frag);
+    this.fits.keepOnly(this.lists);
     this.pruneWidgets(new Set([...this.lists.querySelectorAll<HTMLElement>("li.file[data-path]")].map((li) => li.dataset.path!)));
     this.markCurrent();
     if (sc && top) sc.scrollTop = top;
@@ -446,8 +618,7 @@ export class Panel {
     name.title = `${fileTitle(f)}${tail ? ` · ${tail}` : ""}${gone}`.trim();
     a.title = f.isPage ? name.title : `${name.title} (opens the diff on GitHub)`;
     name.append(a);
-    if (pair) name.append(renameTail(pair[0], pair[1]));
-    else if (tail) name.append(el("span", "ftail", tail));
+    if (!pair && tail) name.append(el("span", "ftail", tail));
     const counts = el("span", "counts");
     counts.append(el("span", "add", `+${f.additions}`), document.createTextNode(" "), el("span", "del", `−${f.deletions}`));
     head.append(tw, chip, name);
@@ -463,13 +634,17 @@ export class Panel {
     else if (f.githubViewed === "DISMISSED") head.append(Object.assign(el("span", "gh-viewed dismissed", "GH changed"), { title: "Viewed on GitHub, but the file changed since" }));
     head.append(counts, fileCheck); // the Viewed toggle sits at the right edge, like GitHub's
     li.append(head);
+    if (pair) li.append(renameTail(pair[0], pair[1], this.fits)); // its own line under the title, with the width of the whole row (not what the counts leave over)
     if (!f.isPage) this.appendPreview(li, f);
     const err = this.deps.viewed?.syncErrors.get(f.path);
     if (err) li.append(Object.assign(el("div", "banner err", `Saved here, but GitHub's Viewed state did not sync: ${err}`), { role: "alert" }));
     if (canExpand) {
       tw.addEventListener("click", () => {
         this.toggleIn(list, f.path);
-        li.replaceWith(this.row(f, isCurrent, bucket));
+        this.fits.releaseWithin(li);
+        const next = this.row(f, isCurrent, bucket);
+        li.replaceWith(next);
+        this.fits.keepOnly(this.lists);
         this.markCurrent();
       });
       head.classList.add("clickable");
