@@ -264,12 +264,16 @@ describe("the replay scroll never changes the selection", () => {
     key("h");
     await flush();
     // the replay scroll sweeps other changes across the anchor line; each one would win the spy's choice if it were unpinned
-    for (const i of [1, 2]) {
+    // (the fixture's only other visible changed block is b1: b3 sits in a hidden tab and is not observed)
+    expect(MockIO.all.some((o) => o.els.has(document.getElementById("b1")!))).toBe(true);
+    for (const round of [1, 2]) {
       crosses(document.getElementById("b0")!, false);
-      crosses(document.getElementById(`b${i}`)!, true);
+      crosses(document.getElementById("b1")!, true);
       await vi.advanceTimersByTimeAsync(400); // longer than the 250 ms dwell
-      expect(current(d)).toEqual(["0"]);
+      expect(current(d), `round ${round}`).toEqual(["0"]);
       expect(JSON.stringify(readCursor())).toBe(cursor);
+      crosses(document.getElementById("b1")!, false); // it passes on again, and a second sweep follows
+      await vi.advanceTimersByTimeAsync(10);
     }
     await vi.advanceTimersByTimeAsync(5000); // and long after the scroll settled
     expect(current(d)).toEqual(["0"]);
